@@ -18,7 +18,7 @@ from PySide6.QtGui import QAction, QFont
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 
-from . import (casing, dictation, engine, fixes, history, hotkey, inserter, learn, logfile, mics, pipeline,
+from . import (casing, dictation, engine, fixes, history, hotkey, inserter, learn, logfile, pipeline,
                settings, sounds, spacing, vocabulary)
 from .pill import Pill
 from .ui import style
@@ -48,7 +48,7 @@ class App(QObject):
     cancel = Signal()
     lock = Signal()
     levels = Signal(list)
-    done = Signal(str, int, int)
+    done = Signal(str, int, int, object)  # text, audio ms, ms until ready, the app it was said in
     error = Signal(str)
     silent = Signal()
     auto_stopped = Signal()
@@ -76,7 +76,9 @@ class App(QObject):
         self.load_secs: float | None = None
         self.last_latency_ms: int | None = None
         self.dictation: dictation.Dictation | None = None
-        self.target_app: str | None = None
+        # Dictations finished while the next one was being recorded: they go in when it stops,
+        # not while the hotkey is held. Each is called with quiet=True to leave the bar alone.
+        self._backlog: list = []
         self.testing_speed = False
         self.paused = False  # from the tray: the hotkey and the bar don't dictate
         self._told_about_tray = False
@@ -164,7 +166,7 @@ class App(QObject):
                 rec, on_levels=self.levels.emit, on_done=self.done.emit, on_error=self.error.emit,
                 on_silent=self.silent.emit, on_auto_stop=self.auto_stopped.emit,
                 tidy=lambda text: pipeline.process(text, self.settings),
-                device=mics.find(self.settings["microphone"]),
+                mic=self.settings["microphone"],
                 vocab=vocabulary.Vocabulary(vocabulary.terms(self.settings)),
             )
         except Exception as e:
@@ -207,9 +209,8 @@ class App(QObject):
         if self.dictation is None:
             self.pill.show_message("Still loading the speech model…", ms=1500)
             return False
-        if self.testing_speed or not self.dictation.listen(hands_free):
+        if self.testing_speed or not self.dictation.listen(hands_free, tag=inserter.foreground_app()):
             return False
-        self.target_app = inserter.foreground_app()
         self.fixes.finish()  # its last look at the previous dictation, before this one is pasted
         self.pill.recording(hands_free)
         self.sounds.start()
@@ -230,23 +231,43 @@ class App(QObject):
 
     def on_lock(self):
         # Double tap: now hands-free, so it may finish by itself after a long silence.
-        if self.dictation and self.dictation.busy:
+        if self.dictation and self.dictation.recording:
             self.dictation.hands_free = True
         self.pill.hands_free()
 
     def on_finish(self):
-        if self.dictation and self.dictation.busy:
+        if self.dictation and self.dictation.recording:
             self.dictation.finish()
             self.pill.processing()
-            # Asks the app what's before the caret while the transcription is finished.
-            self._caret_read = (self.caret.start(), time.monotonic())
             self.sounds.stop()
+            if self._backlog:
+                # Ones that finished meanwhile go in first. This one's space is then judged from
+                # them (LastInsert): the app may not show their paste yet.
+                self._caret_read = (None, 0.0)
+                self._flush_backlog(quiet=True)
+            else:
+                # Asks the app what's before the caret while the transcription is finished.
+                self._caret_read = (self.caret.start(), time.monotonic())
 
     def on_cancel(self):
         if self.dictation:
             self.dictation.cancel()
         if self.pill.state in ("record", "handsfree", "process"):
             self.pill.rest()
+        self._flush_backlog(quiet=False)
+
+    def _held_back(self, deliver) -> bool:
+        """Keeps a finished dictation's outcome (deliver(quiet)) until the one being recorded
+        stops. True if it was kept."""
+        if self.dictation and self.dictation.recording:
+            self._backlog.append(deliver)
+            return True
+        return False
+
+    def _flush_backlog(self, quiet: bool):
+        backlog, self._backlog = self._backlog, []
+        for deliver in backlog:
+            deliver(quiet)
 
     def on_click_stop(self):
         self.keys.reset()
@@ -256,22 +277,28 @@ class App(QObject):
         self.keys.reset()
         self.on_cancel()
 
-    def on_done(self, text: str, audio_ms: int, latency_ms: int):
-        self.pill.rest()
+    def on_done(self, text: str, audio_ms: int, latency_ms: int, app):
+        if not self._held_back(lambda quiet: self._deliver(text, audio_ms, latency_ms, app, quiet)):
+            self._deliver(text, audio_ms, latency_ms, app, quiet=False)
+
+    def _deliver(self, text: str, audio_ms: int, latency_ms: int, app, quiet: bool):
+        """Types a finished dictation. `quiet`: the bar shows another one, so it's left alone."""
+        if not quiet:
+            self.pill.rest()
         self.last_latency_ms = latency_ms
         if text.strip() or "\n" in text:  # just "\n" is "new line" said on its own
             read, self._caret_read = self._caret_read, (None, 0.0)
-            how, text = self._insert(text, *read)
+            how, text = self._insert(text, *read, quiet=quiet)
             # Lengths and timings only: never what was said.
             log.info("Dictated %d chars (%d ms audio, ready in %d ms) into %s by %s",
-                     len(text), audio_ms, latency_ms, self.target_app, how)
-            history.add(text, audio_ms, self.target_app)
+                     len(text), audio_ms, latency_ms, app, how)
+            history.add(text, audio_ms, app)
             self.history_changed.emit()
-        elif audio_ms >= NOTHING_HEARD_MIN_MS:
+        elif audio_ms >= NOTHING_HEARD_MIN_MS and not quiet:
             self.pill.show_message("Didn't catch that", ms=1800)
         self.status_changed.emit()
 
-    def _insert(self, text: str, read, read_started: float) -> tuple[str, str]:
+    def _insert(self, text: str, read, read_started: float, quiet=False) -> tuple[str, str]:
         """Types text into the focused app, after a space if it would run into what's there, and
         without the capital if it carries on a sentence. Returns how, and the text as typed."""
         window = inserter.focus_window()
@@ -282,10 +309,12 @@ class App(QObject):
         space = spacing.needs_space(text, before, follows)
         how = inserter.paste(text, space_before=space)
         if how == "copy":
-            self.pill.show_message("Can't type into apps run as administrator. Copied instead.", ms=5000)
+            if not quiet:
+                self.pill.show_message("Can't type into apps run as administrator. Copied instead.", ms=5000)
         else:
             self.last_insert.record(window, time.monotonic())
-            self.pill.done()
+            if not quiet:
+                self.pill.done()
             if window and self.settings["learn_fixes"]:
                 QTimer.singleShot(250, lambda: self._watch_fixes(text, window[0]))
         return how + (" after a space" if space else ""), text
@@ -331,11 +360,15 @@ class App(QObject):
             self.pill.show_message(f"Learned “{fix.write}”", ms=6000, action="Undo", on_click=undo)
 
     def on_error(self, message: str):
+        if self._held_back(lambda quiet: self.on_error(message)):
+            return
         log.error("%s", message)
         self.keys.reset()
         self.pill.show_message(message, error=True, ms=5000)
 
     def on_silent(self):
+        if self._held_back(lambda quiet: self.on_silent()):
+            return
         # Usually Windows' microphone privacy setting, or a muted mic. Clicking opens the setting.
         self.keys.reset()
         self.pill.show_message("Microphone is silent.", error=True, ms=7000, action="Check access",
@@ -391,12 +424,9 @@ class App(QObject):
             self._fullscreen_timer.stop()
         if self.dictation:
             self.dictation.vocab = vocabulary.Vocabulary(vocabulary.terms(self.settings))
-            # A microphone that isn't connected falls back to the default until it's back.
-            device = mics.find(self.settings["microphone"])
-            if device != self.dictation.device:
-                self.dictation.device = device
-                if not self.dictation.busy:
-                    self.dictation.close()  # the stream kept open is the old mic's
+            # Taken from the next dictation on (a stream kept open for the old one is closed then).
+            # One that isn't connected falls back to Windows' default until it's back.
+            self.dictation.mic = self.settings["microphone"]
 
     def _resolve_theme(self) -> str:
         return style.system_theme() if self.theme_setting == "system" else self.theme_setting
@@ -523,7 +553,7 @@ class App(QObject):
         """Paused, the hotkey and the bar don't dictate (until resumed from the tray)."""
         self.paused = paused
         self.keys.pause(paused)
-        if paused and self.dictation and self.dictation.busy:
+        if paused and self.dictation and self.dictation.recording:
             self.on_cancel()
         self.pause_action.setText("Resume Murmur" if paused else "Pause Murmur")
         self._update_tray()

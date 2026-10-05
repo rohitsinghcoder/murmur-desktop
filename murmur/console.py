@@ -15,7 +15,7 @@ def main():
     print(f"Loaded in {time.perf_counter() - t0:.1f}s.")
     done = threading.Event()
 
-    def finished(text, audio_ms, latency_ms):
+    def finished(text, audio_ms, latency_ms, tag=None):
         print(f"\n{text}\n({audio_ms / 1000:.1f}s audio, ready {latency_ms} ms after you stopped)\n")
         done.set()
 

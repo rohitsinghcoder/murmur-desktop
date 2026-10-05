@@ -6,22 +6,44 @@ Devices are listed from Windows' default audio system (MME, as dictation uses), 
 names at 31 characters; the full name is taken from another audio system that lists the same
 device ("Microphone Array (Realtek(R) Au" -> "... Audio)").
 """
+import ctypes
 import logging
+import threading
 from typing import Callable
 
 import sounddevice as sd
 
-from . import dictation
+from .audio import BLOCK, SR, level
 
 # Windows' stand-ins for "whatever the default is", not real devices.
 _ALIASES = ("Microsoft Sound Mapper", "Primary Sound Capture Driver")
 _MME_NAME_LENGTH = 31
+# The stand-in that is Windows' default recording device at the moment it's opened: "System
+# default" follows Windows when a headset connects, which the device PortAudio found default
+# when it started doesn't.
+_MAPPER = "Microsoft Sound Mapper"
 log = logging.getLogger(__name__)
+# Restarting PortAudio (refresh) while it lists devices, or with a level meter open, would break them.
+_lock = threading.RLock()
+_meters = 0  # level meters (Monitor) open
+_wave_inputs = None  # how many recording devices Windows had at the last (re)start
+
+
+def _wave_count() -> int | None:
+    try:
+        return ctypes.windll.winmm.waveInGetNumDevs()
+    except OSError:
+        return None
 
 
 def inputs() -> list[dict]:
     """[{"index", "name"}] of the microphones, in Windows' order. "System default" isn't one of
-    them: that's no device (None)."""
+    them (see find)."""
+    with _lock:
+        return _inputs()
+
+
+def _inputs() -> list[dict]:
     devices = sd.query_devices()
     default = sd.default.device[0]
     api = devices[default]["hostapi"] if default is not None and default >= 0 else 0
@@ -53,18 +75,49 @@ def default_name() -> str | None:
 
 
 def find(name: str) -> int | None:
-    """The device number of the microphone called `name`; None (the system default) for "" or
-    one that isn't connected."""
-    if not name:
-        return None
-    return next((d["index"] for d in inputs() if d["name"] == name), None)
+    """The device number of the microphone called `name`, or for "" (and one that isn't
+    connected) Windows' default: its Sound Mapper, or None (PortAudio's default) without one."""
+    with _lock:
+        try:
+            if name:
+                found = next((d["index"] for d in _inputs() if d["name"] == name), None)
+                if found is not None:
+                    return found
+            devices = sd.query_devices()
+            default = sd.default.device[0]
+            api = devices[default]["hostapi"] if default is not None and default >= 0 else 0
+            return next((i for i, d in enumerate(devices)
+                         if d["hostapi"] == api and d["max_input_channels"] > 0 and d["name"].startswith(_MAPPER)),
+                        None)
+        except Exception:
+            log.warning("Couldn't look up the microphone", exc_info=True)
+            return None
 
 
-def refresh():
+def refresh() -> bool:
     """Looks for microphones plugged in or removed since Murmur started. PortAudio only lists
-    devices when it starts, so this restarts it: only while no stream is open."""
-    sd._terminate()
-    sd._initialize()
+    devices when it starts, so this restarts it: only while no stream is open (dictation's
+    callers make sure of theirs; a level meter's is checked here). False if it couldn't."""
+    global _wave_inputs
+    with _lock:
+        if _meters:
+            return False
+        sd._terminate()
+        sd._initialize()
+        _wave_inputs = _wave_count()
+        return True
+
+
+def refresh_if_changed() -> bool:
+    """refresh(), if Windows' count of recording devices changed since the last one (cheap to
+    ask: no restart). True if it refreshed."""
+    global _wave_inputs
+    with _lock:
+        count = _wave_count()
+        if _wave_inputs is None:
+            _wave_inputs = count  # as PortAudio found them when it started
+            return False
+        return count != _wave_inputs and refresh()
 
 
 class Monitor:
@@ -80,24 +133,30 @@ class Monitor:
         return self.stream is not None
 
     def start(self, device=None) -> bool:
+        global _meters
         self.stop()
-        try:
-            self.stream = sd.InputStream(
-                samplerate=dictation.SR, channels=1, dtype="float32", blocksize=dictation.BLOCK,
-                device=device, callback=lambda indata, *_: self.on_level(dictation.level(indata[:, 0])),
-            )
-            self.stream.start()
-        except Exception:
-            log.warning("Couldn't open the microphone for the level meter", exc_info=True)
-            self.stop()
-            return False
+        with _lock:
+            try:
+                self.stream = sd.InputStream(
+                    samplerate=SR, channels=1, dtype="float32", blocksize=BLOCK, device=device,
+                    callback=lambda indata, *_: self.on_level(level(indata[:, 0])),
+                )
+                self.stream.start()
+            except Exception:
+                log.warning("Couldn't open the microphone for the level meter", exc_info=True)
+                self.stream = None
+                return False
+            _meters += 1
         return True
 
     def stop(self):
+        global _meters
         if self.stream is not None:
             stream, self.stream = self.stream, None
-            try:  # it may have gone with its device
-                stream.stop()
-                stream.close()
-            except Exception:
-                log.warning("Couldn't close the level meter's microphone", exc_info=True)
+            with _lock:
+                _meters -= 1
+                try:  # it may have gone with its device
+                    stream.stop()
+                    stream.close()
+                except Exception:
+                    log.warning("Couldn't close the level meter's microphone", exc_info=True)

@@ -25,13 +25,12 @@ from typing import Callable
 import numpy as np
 import sounddevice as sd
 
-from . import casing, cleanup, engine, vocabulary
+from . import casing, cleanup, engine, mics, vocabulary
+from .audio import BLOCK, SR, db, level  # noqa: F401 (also used as dictation.SR etc.)
 
 log = logging.getLogger(__name__)
-SR = engine.SAMPLE_RATE
 # Audio kept after the stop, for a word still being finished.
 TAIL_S = 0.2
-BLOCK = SR // 20  # 50 ms
 # Frames louder than this count as speech. Room noise on a laptop mic is around -52 dB.
 VOICE_DB = -45.0
 # In a noisier room (a fan, air conditioning, the laptop's own fan under load) the room itself
@@ -74,20 +73,15 @@ MIC_KEEP_OPEN_S = 10.0
 # Hands-free dictation finishes by itself (delivering the text) after this long without speech,
 # so a forgotten one doesn't keep the mic open for ever. Long enough to stop and think.
 HANDS_FREE_IDLE_S = 60.0
+# A dictation finishes by itself at this length: a hotkey stuck down, or hands-free left on by a
+# television, mustn't record for ever.
+MAX_DICTATION_S = 30 * 60.0
+# A mic that sends no audio for this long while recording (a stream stalled by sleep, a driver
+# reset) is opened again, once; then the dictation stops with a message.
+MIC_STALL_S = 1.0
 
 
 PUNCTUATION = ",.;:!?"
-
-
-def db(chunk: np.ndarray) -> float:
-    rms = math.sqrt(float(np.mean(chunk * chunk))) if len(chunk) else 0.0
-    return 20 * math.log10(rms + 1e-6)
-
-
-def level(chunk: np.ndarray) -> float:
-    """Loudness of a chunk mapped to 0..1: room noise (about -52 dB on a laptop mic) stays at 0,
-    quiet speech (-40 dB) is about 0.3, and loud speech (-20 dB) fills it."""
-    return min(1.0, max(0.0, (db(chunk) + 50) / 30))
 
 
 Tokens = list[tuple[str, float]]
@@ -103,6 +97,7 @@ class Session:
         self.decode = decode
         self.executor = executor
         self.frames: list[np.ndarray] = []
+        self.base = 0  # the sample frames[0] starts at: audio before it is no longer needed
         self.samples = 0
         self.done_until = 0  # samples before this are in `pieces`
         self.last_voice = -1  # end of the last loud frame, in samples
@@ -129,9 +124,18 @@ class Session:
         return self.samples >= SILENT_MIN_S * SR and self.loudest < SILENT_DB
 
     def _audio(self) -> np.ndarray:
+        """The audio from `base` on."""
         if len(self.frames) > 1:
             self.frames = [np.concatenate(self.frames)]
         return self.frames[0] if self.frames else np.zeros(0, np.float32)
+
+    def _forget(self):
+        """Lets go of the audio before the context the next piece hears: a long dictation would
+        otherwise keep all of it (about 230 MB an hour) and copy it all for every piece."""
+        keep = self.done_until - int(CONTEXT_S * SR)
+        if keep > self.base:
+            self.frames = [self._audio()[keep - self.base:].copy()]
+            self.base = keep
 
     def _transcribe(self, keep_to: float) -> Future:
         """Text heard between `done_until` and `keep_to` (samples), transcribed with context.
@@ -139,7 +143,7 @@ class Session:
         heard either side of the cut ("spr|int", "memory|?"), and each piece's decode would
         then add its own (a doubled "sprintint", a "?" turned into a ".")."""
         start = max(0, self.done_until - int(CONTEXT_S * SR))
-        audio = self._audio()[start:]
+        audio = self._audio()[start - self.base:]
         keep_from = self.done_until
 
         def run() -> str:
@@ -176,6 +180,7 @@ class Session:
                 self.guess[1].cancel()  # outdated by the piece; skipped if it hasn't started
             self.pieces.append(self._transcribe(self.cut_at))
             self.done_until, self.cut_at, self.guess = self.cut_at, None, None
+            self._forget()
         elif (spoke and self.quiet >= SPECULATE_AFTER_S * SR
               # One background guess at a time; a newer one follows when it's done.
               and (self.guess is None or (self.guess[1].done() and self.guess[0] < self.last_voice))):
@@ -235,17 +240,24 @@ def _agree(before: str, piece: str) -> str:
 
 
 class Dictation:
-    """One reusable dictation runner. Callbacks run on a background thread."""
+    """One reusable dictation runner. Callbacks run on a background thread.
+
+    A new dictation can start while the last one is still being transcribed (a press right after
+    a release used to go unheard): only the recording is one at a time. Each dictation then ends
+    with exactly one callback (on_done, on_silent, on_error or on_dropped), in the order they were
+    started. `tag`, given to listen(), comes back with on_done.
+    """
 
     def __init__(
         self,
         rec,
         on_levels: Callable[[list[float]], None] = lambda levels: None,
-        on_done: Callable[[str, int, int], None] = lambda text, audio_ms, latency_ms: None,
+        on_done: Callable[[str, int, int, object], None] = lambda text, audio_ms, latency_ms, tag: None,
         on_error: Callable[[str], None] = lambda message: None,
         on_silent: Callable[[], None] = lambda: None,
         on_auto_stop: Callable[[], None] = lambda: None,
-        device=None,
+        on_dropped: Callable[[], None] = lambda: None,
+        mic: str = "",
         tidy: Callable[[str], str] = cleanup.tidy,
         vocab: vocabulary.Vocabulary | None = None,
     ):
@@ -256,16 +268,22 @@ class Dictation:
         self.on_done = on_done
         self.on_error = on_error
         self.on_silent = on_silent  # instead of on_done, when the mic recorded only silence
-        self.on_auto_stop = on_auto_stop  # hands-free finished by itself; on_done follows
-        self.device = device
+        self.on_auto_stop = on_auto_stop  # finished by itself (hands-free, or too long); on_done follows
+        self.on_dropped = on_dropped  # instead of on_done, when it was cancelled
+        self.mic = mic  # the microphone's name, "" for Windows' default (mics.find)
         self.hands_free = False  # set while listening, when it switches to hands-free
         # One transcription at a time: they share the model and the CPU.
         self.executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="murmur-decode")
         self._recording = False
         self._cancelled = False
-        self._busy = threading.Lock()
+        self._live = threading.Lock()  # held while a dictation records
+        self._in_flight = 0  # dictations started and not yet delivered
+        self._count_lock = threading.Lock()
+        self._delivered = threading.Event()  # the last dictation's, which the next one waits for
+        self._delivered.set()
         # The mic stream, kept open for a moment between dictations (see MIC_KEEP_OPEN_S).
         self._stream: sd.InputStream | None = None
+        self._stream_mic: str | None = None  # the name it was opened for
         self._chunks: queue.Queue | None = None  # where audio goes while dictating
         self._levels: deque[float] = deque(maxlen=36)
         self._close_timer: threading.Timer | None = None
@@ -273,7 +291,12 @@ class Dictation:
 
     @property
     def busy(self) -> bool:
-        return self._busy.locked()
+        """A dictation is recording, or still being transcribed."""
+        return self._in_flight > 0
+
+    @property
+    def recording(self) -> bool:
+        return self._live.locked()
 
     def transcribe(self, audio: np.ndarray) -> str:
         """Transcribes on the decode thread, so it never runs at the same time as a dictation."""
@@ -310,16 +333,21 @@ class Dictation:
         if self.rec is None:
             self.executor.submit(self._model)
 
-    def listen(self, hands_free=False) -> bool:
-        """Starts listening. Returns False if a dictation is still running."""
-        if not self._busy.acquire(blocking=False):
+    def listen(self, hands_free=False, tag=None) -> bool:
+        """Starts listening. Returns False if a dictation is still recording."""
+        if not self._live.acquire(blocking=False):
             return False
         self._recording = True
         self._cancelled = False
         self.hands_free = hands_free
+        before, delivered = self._delivered, threading.Event()
+        self._delivered = delivered
+        with self._count_lock:
+            self._in_flight += 1
         # If the model was unloaded, it loads while you speak; the text waits for it, not the mic.
         self.preload()
-        threading.Thread(target=self._run, name="murmur-dictation", daemon=True).start()
+        threading.Thread(target=self._run, args=(before, delivered, tag), name="murmur-dictation",
+                         daemon=True).start()
         return True
 
     def finish(self):
@@ -331,15 +359,32 @@ class Dictation:
         self._cancelled = True
         self._recording = False
 
-    def _run(self):
+    def _run(self, before: threading.Event, delivered: threading.Event, tag):
+        live = [True]
+
+        def stop_recording():  # the next dictation may record from here on
+            if live[0]:
+                live[0] = False
+                self._live.release()
+
         try:
-            self._session()
-        except Exception as e:
-            log.exception("Dictation failed")
-            self.on_error(f"Dictation failed: {e}")
+            try:
+                deliver = self._session(stop_recording, tag)
+            except Exception as e:
+                log.exception("Dictation failed")
+                message = f"Dictation failed: {e}"  # (e itself is gone after the except)
+                deliver = lambda: self.on_error(message)  # noqa: E731
+            finally:
+                self._recording = self._recording and not live[0]
+                stop_recording()
+            before.wait()  # the dictation before this one goes first
+            deliver()
+        except Exception:
+            log.exception("Couldn't deliver a dictation")
         finally:
-            self._recording = False
-            self._busy.release()
+            with self._count_lock:
+                self._in_flight -= 1
+            delivered.set()
 
     def _callback(self, indata, frames, time_info, status):
         chunks = self._chunks
@@ -350,6 +395,24 @@ class Dictation:
         self._levels.append(level(chunk))
         self.on_levels(list(self._levels))
 
+    def _new_stream(self):
+        """Opens the microphone (with _mic_lock held). Devices plugged in or out since PortAudio
+        started are looked for first, and if it won't open, once more after looking again."""
+        refreshed = mics.refresh_if_changed()
+        while True:
+            try:
+                stream = sd.InputStream(samplerate=SR, channels=1, dtype="float32", blocksize=BLOCK,
+                                        device=mics.find(self.mic), callback=self._callback)
+                stream.start()
+            except Exception:
+                if refreshed or not mics.refresh():
+                    raise
+                refreshed = True
+                log.info("The microphone wouldn't open; looked for devices again")
+                continue
+            self._stream, self._stream_mic = stream, self.mic
+            return
+
     def _open_mic(self) -> queue.Queue:
         """Starts taking audio, from the stream still open after the last dictation if there is one."""
         with self._mic_lock:
@@ -358,20 +421,23 @@ class Dictation:
                 self._close_timer = None
             self._levels = deque(maxlen=36)
             self._chunks = queue.Queue()
-            if self._stream is not None and not self._stream.active:
-                self._close_stream()  # stopped by itself, e.g. the device was unplugged
+            if self._stream is not None and (not self._stream.active or self._stream_mic != self.mic):
+                self._close_stream()  # stopped by itself (the device was unplugged), or another mic chosen
             if self._stream is None:
                 try:
-                    self._stream = sd.InputStream(
-                        samplerate=SR, channels=1, dtype="float32",
-                        blocksize=BLOCK, device=self.device, callback=self._callback,
-                    )
-                    self._stream.start()
+                    self._new_stream()
                 except Exception:
                     self._chunks = None
                     self._close_stream()
                     raise
             return self._chunks
+
+    def _reopen_mic(self):
+        """Opens the mic again, for a stream that stopped sending audio (after sleep, a driver
+        reset) though it says it's running. Audio keeps going to the same queue."""
+        with self._mic_lock:
+            self._close_stream()
+            self._new_stream()
 
     def _release_mic(self):
         """Stops taking audio, and closes the stream once nobody dictates for MIC_KEEP_OPEN_S."""
@@ -403,42 +469,68 @@ class Dictation:
             except Exception:
                 log.warning("Couldn't close the microphone", exc_info=True)
 
-    def _session(self):
+    def _session(self, stop_recording: Callable[[], None], tag) -> Callable[[], None]:
+        """Records and transcribes one dictation; returns how to deliver it."""
         session = Session(lambda audio: engine.tokens(self._model(), audio, self.vocab), self.executor)
         try:
             chunks = self._open_mic()
         except Exception as e:
             log.exception("Couldn't open the microphone")
-            self.on_error(f"The microphone is busy or unavailable: {e}")
-            return
+            message = f"The microphone is busy or unavailable: {e}"
+            return lambda: self.on_error(message)
 
         stop_at = None
+        started = heard_at = time.monotonic()
+        stalled = reopened = False
         while True:
             try:
                 session.add(chunks.get(timeout=0.05))
+                heard_at = time.monotonic()
             except queue.Empty:
-                pass
+                if self._recording and time.monotonic() - heard_at > MIC_STALL_S:
+                    if reopened:
+                        log.warning("The microphone sent no audio again; giving up")
+                        stalled, self._recording = True, False
+                    else:
+                        log.warning("The microphone stopped sending audio; opening it again")
+                        reopened, heard_at = True, time.monotonic()
+                        try:
+                            self._reopen_mic()
+                        except Exception:
+                            log.warning("Couldn't open the microphone again", exc_info=True)
             if self._recording and self.hands_free and session.quiet >= HANDS_FREE_IDLE_S * SR:
                 log.info("Hands-free dictation finished after %.0f s without speech", HANDS_FREE_IDLE_S)
+                self._recording = False
+                self.on_auto_stop()
+            if self._recording and session.samples >= MAX_DICTATION_S * SR:
+                log.info("Dictation finished at its longest, %.0f minutes", MAX_DICTATION_S / 60)
                 self._recording = False
                 self.on_auto_stop()
             if not self._recording and stop_at is None:
                 stop_at = time.monotonic() + TAIL_S
             if self._cancelled or (stop_at is not None and time.monotonic() >= stop_at):
                 break
+        cancelled = self._cancelled
+        recorded_s = time.monotonic() - started
         self._release_mic()
-        if self._cancelled:
-            return
+        if stalled:
+            self.close()  # the next dictation opens it afresh
+        stop_recording()
+        if cancelled:
+            return self.on_dropped
         while not chunks.empty():
             session.add(chunks.get_nowait())
         if session.silent:
             log.warning("The microphone recorded only silence (loudest frame %.0f dB)", session.loudest)
-            self.on_silent()
-            return
+            return self.on_silent
+        if not session.samples and (stalled or recorded_s >= MIC_STALL_S):
+            log.warning("The microphone sent no audio in %.1f s", recorded_s)
+            return lambda: self.on_error("The microphone isn't sending any sound. Is it still connected?")
 
         t0 = time.perf_counter()
         text = self.tidy(session.text())
         latency_ms = int((time.perf_counter() - t0) * 1000)
         log.info("Transcribed in %d %s; room noise %.0f dB, speech above %.0f dB", len(session.pieces) + 1,
                  "piece" if not session.pieces else "pieces", session.noise_db, session.voice_db)
-        self.on_done(text, session.samples * 1000 // SR, latency_ms)
+        audio_ms = session.samples * 1000 // SR
+        return lambda: self.on_done(text, audio_ms, latency_ms, tag)

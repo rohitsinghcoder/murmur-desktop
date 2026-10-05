@@ -1,6 +1,5 @@
 """inserter.paste's decisions, the Unicode typing and the fullscreen test, on a fake clipboard and
 fake windows: nothing touches the real clipboard, keyboard or screen."""
-import ctypes
 
 import pytest
 

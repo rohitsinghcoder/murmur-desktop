@@ -110,6 +110,9 @@ def run(out: Path) -> dict:
         def __init__(self, *args, **kwargs):
             pass
 
+        def start(self):
+            return True  # "hooked"
+
         def __getattr__(self, name):
             return lambda *args, **kwargs: None
 

@@ -173,13 +173,11 @@ class Bridge(QObject):
         the last time: only when the list is opened, and only while nothing is recording, as that
         restarts the audio system (and closes the mic kept open between dictations)."""
         a = self.app
-        if refresh and not (a.dictation and a.dictation.busy) and not self.monitor.running:
+        if refresh and not (a.dictation and a.dictation.recording) and not self.monitor.running:
             try:
                 if a.dictation:
                     a.dictation.close()  # the stream kept open between dictations
                 mics.refresh()
-                if a.dictation:
-                    a.dictation.device = mics.find(a.settings["microphone"])
             except Exception:
                 log.warning("Couldn't look for microphones", exc_info=True)
         names = [d["name"] for d in mics.inputs()]

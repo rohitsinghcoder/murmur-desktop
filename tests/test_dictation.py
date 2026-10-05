@@ -184,6 +184,10 @@ class FakeMic:
 def mic(monkeypatch):
     """A Dictation on a fake mic and model: (dictation, results, play(audio) -> FakeMic)."""
     monkeypatch.setattr(dictation.engine, "tokens", lambda rec, audio, vocab=None: fake_decode(audio))
+    # No restarting the real audio system (and no real device lookups) for fake mics.
+    monkeypatch.setattr(dictation.mics, "refresh", lambda: False)
+    monkeypatch.setattr(dictation.mics, "refresh_if_changed", lambda: False)
+    monkeypatch.setattr(dictation.mics, "find", lambda name: None)
     results = {}
     ended = threading.Event()
 
@@ -226,7 +230,7 @@ def test_quiet_room_is_transcribed_as_usual(mic):
     assert fake.played.wait(5)
     d.finish()
     assert d.ended.wait(5)
-    text, audio_ms, _ = results["done"]
+    text, audio_ms, *_ = results["done"]
     assert text and audio_ms == 2000
 
 
@@ -263,7 +267,7 @@ def test_hands_free_finishes_by_itself_after_a_minute_without_speech(mic, noise_
     d.listen(hands_free=True)
     assert stopped.wait(10)  # nobody called finish()
     assert d.ended.wait(5)
-    text, audio_ms, _ = results["done"]
+    text, audio_ms, *_ = results["done"]
     assert text  # delivered, not thrown away
     assert audio_ms >= (2 + idle) * 1000
 
@@ -446,3 +450,96 @@ def test_a_softly_spoken_last_word_isnt_taken_for_the_pause():
         for i in range(0, len(audio), FRAME):
             s.add(audio[i:i + FRAME])
     assert s.last_voice / SR >= 2.5 + 0.4  # into the soft word, not stopping at 2.5 s
+
+
+# Overlapping dictations: a press right after a release starts recording at once, while the last
+# one is still transcribed; they're delivered in order, each with its own tag.
+
+def test_a_dictation_can_start_while_the_last_is_transcribed(mic, monkeypatch):
+    d, results, play = mic
+    slow = threading.Event()
+    done = []
+    d.on_done = lambda text, audio_ms, latency_ms, tag: done.append(tag)
+
+    def decode(rec, audio, vocab=None):
+        slow.wait(5)  # the first dictation's transcription takes its time
+        return fake_decode(audio)
+    monkeypatch.setattr(dictation.engine, "tokens", decode)
+    fake = play(speech(1))
+    assert d.listen(tag="first")
+    assert fake.played.wait(5)
+    d.finish()
+    deadline = time.monotonic() + 5
+    while d.recording and time.monotonic() < deadline:
+        time.sleep(0.005)
+    assert not d.recording and d.busy  # recorded, still being transcribed
+    assert d.listen(tag="second")  # not turned away
+    fake.play(speech(1))
+    assert fake.played.wait(5)
+    d.finish()
+    slow.set()
+    deadline = time.monotonic() + 5
+    while d.busy and time.monotonic() < deadline:
+        time.sleep(0.005)
+    assert done == ["first", "second"]
+
+
+def test_a_cancelled_dictation_still_ends_with_a_callback(mic):
+    d, results, play = mic
+    dropped = threading.Event()
+    d.on_dropped = dropped.set
+    fake = play(speech(1))
+    d.listen()
+    assert fake.played.wait(5)
+    d.cancel()
+    assert dropped.wait(5) and "done" not in results
+
+
+class StallingMic(FakeMic):
+    """Plays its audio, then goes quiet without saying so (a stream stalled by sleep)."""
+
+    def start(self):
+        self.active = True
+        if self.opened == 1:
+            self.play(self.audio)  # the first stream plays, then stalls; the next one works
+
+
+def test_a_stalled_mic_is_opened_again(mic, monkeypatch):
+    d, results, play = mic
+    fake = StallingMic(speech(1))
+    monkeypatch.setattr(dictation.sd, "InputStream", fake)
+    monkeypatch.setattr(dictation, "MIC_STALL_S", 0.3)
+    d.listen()
+    assert fake.played.wait(5)
+    deadline = time.monotonic() + 5
+    while fake.opened < 2 and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert fake.opened == 2  # it opened the mic again
+    fake.play(speech(1))
+    assert fake.played.wait(5)
+    d.finish()
+    assert d.ended.wait(5) and results["done"][1] >= 2000
+
+
+class DeadMic(FakeMic):
+    def start(self):
+        self.active = True  # running, it says; nothing ever comes
+
+
+def test_a_mic_that_sends_nothing_is_reported(mic, monkeypatch):
+    d, results, play = mic
+    fake = DeadMic(speech(1))
+    monkeypatch.setattr(dictation.sd, "InputStream", fake)
+    monkeypatch.setattr(dictation, "MIC_STALL_S", 0.2)
+    d.listen()
+    assert d.ended.wait(5)  # it gave up by itself
+    assert "isn't sending any sound" in results["error"][0] and fake.opened == 2
+
+
+def test_a_long_dictation_keeps_only_the_audio_it_still_needs(run):
+    feed, calls = run
+    s = feed(*([speech(6), quiet(0.5)] * 5), speech(3))
+    assert len(s.pieces) >= 4
+    kept = sum(len(f) for f in s.frames) / SR
+    assert kept < 10  # the open stretch and the context before it, not all 35 s
+    assert s.text().split() == ["w"] * words(33)

@@ -62,6 +62,10 @@ class Mic:
 @pytest.fixture
 def d(monkeypatch):
     monkeypatch.setattr(dictation.engine, "tokens", lambda rec, audio, vocab=None: fake_decode(audio))
+    # No restarting the real audio system (and no real device lookups) for fake mics.
+    monkeypatch.setattr(dictation.mics, "refresh", lambda: False)
+    monkeypatch.setattr(dictation.mics, "refresh_if_changed", lambda: False)
+    monkeypatch.setattr(dictation.mics, "find", lambda name: None)
     results, ended = [], threading.Event()
 
     def end(kind, *args):

@@ -32,5 +32,30 @@ def test_find_by_name(devices):
 
 
 def test_missing_mic_falls_back_to_default(devices):
-    assert mics.find("Headset (Bluetooth)") is None
+    # Windows' default is its Sound Mapper, which follows Windows when a headset connects (the
+    # device PortAudio found default when it started doesn't).
+    assert mics.find("Headset (Bluetooth)") == 0
+    assert mics.find("") == 0
+
+
+def test_without_a_sound_mapper_the_default_is_portaudios(devices, monkeypatch):
+    monkeypatch.setattr(mics.sd, "query_devices", lambda *a, **k: DEVICES[1:])
+    monkeypatch.setattr(mics.sd.default, "device", [0, 2])
     assert mics.find("") is None
+
+
+def test_devices_are_looked_for_again_only_when_windows_count_changes(monkeypatch):
+    counts, restarts = iter([2, 2, 3, 3]), []  # (a refresh counts them again)
+    monkeypatch.setattr(mics, "_wave_count", lambda: next(counts))
+    monkeypatch.setattr(mics, "_wave_inputs", None)
+    monkeypatch.setattr(mics.sd, "_terminate", lambda: restarts.append("stop"))
+    monkeypatch.setattr(mics.sd, "_initialize", lambda: restarts.append("start"))
+    assert not mics.refresh_if_changed()  # the first look: as PortAudio found them
+    assert not mics.refresh_if_changed()
+    assert mics.refresh_if_changed() and restarts == ["stop", "start"]
+
+
+def test_no_restart_while_a_level_meter_is_open(monkeypatch):
+    monkeypatch.setattr(mics, "_meters", 1)
+    monkeypatch.setattr(mics.sd, "_terminate", lambda: pytest.fail("restarted under an open meter"))
+    assert not mics.refresh()
