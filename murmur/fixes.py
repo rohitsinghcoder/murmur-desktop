@@ -221,8 +221,9 @@ class Watcher:
             if got is not None:
                 text, caret = got
                 yield _nl(text[max(0, caret - AROUND):])
-                if len(text) <= DOC_CAP:
-                    yield _nl(text)
+            whole = _edit_text(watch.edit, whole=True)  # the caret may have moved far from it
+            if whole is not None:
+                yield _nl(whole[0])
             return
         pattern = _text_pattern(mod, watch.element)
         if pattern is None:
@@ -286,9 +287,10 @@ def _around(mod, rng, before: int, after: int, doc) -> tuple[str, str]:
     return _nl(b.GetText(before + 1)), _nl(a.GetText(after + 1))
 
 
-def _edit_text(hwnd) -> tuple[str, int] | None:
-    """A classic Edit control's text up to AROUND characters past the caret, and the caret's
-    position. None past 64K characters, where EM_GETSEL can't say where the caret is."""
+def _edit_text(hwnd, whole=False) -> tuple[str, int] | None:
+    """A classic Edit control's text up to AROUND characters past the caret (or all of it, with
+    `whole`, if it's no longer than DOC_CAP), and the caret's position. None past 64K characters,
+    where EM_GETSEL can't say where the caret is."""
     name = ctypes.create_unicode_buffer(32)
     if not hwnd or not user32.GetClassNameW(hwnd, name, 32) or name.value.lower() != "edit":
         return None
@@ -304,7 +306,9 @@ def _edit_text(hwnd) -> tuple[str, int] | None:
     if length is None or sel is None or length > 0xFFFF:
         return None
     caret = (sel >> 16) & 0xFFFF
-    n = min(length, caret + AROUND)
+    if whole and length > DOC_CAP:
+        return None
+    n = length if whole else min(length, caret + AROUND)
     buf = ctypes.create_unicode_buffer(n + 1)
     if n and not send(WM_GETTEXT, n + 1, ctypes.addressof(buf)):
         return None

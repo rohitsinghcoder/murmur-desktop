@@ -24,10 +24,10 @@ class App:
     def set(self, text, caret=None):
         self.text, self.caret = text, len(text) if caret is None else caret
 
-    def read(self, hwnd):
-        if hwnd != EDIT:
+    def read(self, hwnd, whole=False):
+        if hwnd != EDIT or whole and len(self.text) > fixes.DOC_CAP:
             return None
-        return self.text[:self.caret + fixes.AROUND], self.caret
+        return (self.text if whole else self.text[:self.caret + fixes.AROUND]), self.caret
 
 
 class Reader:
@@ -103,7 +103,7 @@ def test_murmurs_own_window_is_never_read(watch, monkeypatch):
     w, app, found = watch
     monkeypatch.setattr(fixes.inserter, "window_pid", lambda hwnd: os.getpid())
     reads = []
-    monkeypatch.setattr(fixes, "_edit_text", lambda hwnd: reads.append(hwnd))
+    monkeypatch.setattr(fixes, "_edit_text", lambda hwnd, whole=False: reads.append(hwnd))
     pasted(w, app, "", "Thanks, Rohid.")
     w.finish()
     assert reads == [] and found == []
@@ -151,3 +151,13 @@ def test_the_spell_checker_falls_back_to_phrases_only(monkeypatch):
     w = fixes.Watcher(Reader(), lambda f: None)
     assert w._speller()("Rohid") is True  # every word counts as real: only phrase fixes are strong
     assert isinstance(learn.Fix("a", "b", True, 1.0), learn.Fix)
+
+
+def test_a_fix_is_found_after_the_caret_went_back_far_before_it(watch):
+    w, app, found = watch
+    intro = "Some notes from the meeting. " * 30  # longer than AROUND
+    pasted(w, app, intro, "Thanks, Rohid.")
+    app.set(intro + "Thanks, Rohit.", caret=0)  # fixed, then clicked back at the top
+    w.check()
+    w.check()
+    assert [f.write for f in found] == ["Rohit"]
