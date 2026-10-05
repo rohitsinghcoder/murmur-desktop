@@ -6,6 +6,10 @@
 Reports how long each clip takes to transcribe and the real-time factor (transcription time /
 audio length; 0.1 means 10 s of speech takes 1 s).
 """
+import os
+
+os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")  # as in __main__.py
+
 import argparse
 import time
 from pathlib import Path

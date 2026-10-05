@@ -45,8 +45,11 @@ NOISE_WINDOW_S = 3.0
 # much above the room). Without it, "Let me know what you think" lost a softer "think".
 HOLD_DB = 6.0
 HOLD_ABOVE_NOISE_DB = 4.0
-# Transcribe in the background after this much quiet following speech.
+# Transcribe in the background after this much quiet following speech...
 SPECULATE_AFTER_S = 0.3
+# ...or at the release, after this much: then that's ready by the end of the tail (TAIL_S),
+# rather than starting after it (100-220 ms sooner).
+RELEASE_QUIET_S = 0.1
 # Once this much speech is unfinished, finish it at the next pause of CUT_PAUSE_S...
 CUT_AFTER_S = 5.0
 CUT_PAUSE_S = 0.35
@@ -55,8 +58,9 @@ CUT_PAUSE_S = 0.35
 # Short pauses are safe cuts: each piece still hears the audio around it.
 CUT_PAUSE_MIN_S = 0.15
 CUT_SHORTEN_S = 4.0
-# ...or anyway at this length.
-MAX_OPEN_S = 30.0
+# ...or anyway at this length. (Each decode's memory stays reserved by onnxruntime until the
+# model is unloaded: a 20 s piece needs about 265 MB less than a 30 s one.)
+MAX_OPEN_S = 20.0
 # Audio either side of a piece that the model hears for context, without keeping its words.
 CONTEXT_S = 2.0
 LOOKAHEAD_S = 1.5
@@ -143,7 +147,9 @@ class Session:
         heard either side of the cut ("spr|int", "memory|?"), and each piece's decode would
         then add its own (a doubled "sprintint", a "?" turned into a ".")."""
         start = max(0, self.done_until - int(CONTEXT_S * SR))
-        audio = self._audio()[start - self.base:]
+        # A piece hears LOOKAHEAD_S past its end, no more (its cut may have waited, see add).
+        end = None if keep_to == float("inf") else int(keep_to + LOOKAHEAD_S * SR) - self.base
+        audio = self._audio()[start - self.base:end]
         keep_from = self.done_until
 
         def run() -> str:
@@ -175,7 +181,11 @@ class Session:
                 self.cut_at = self.samples - self.quiet // 2
             elif open_samples >= MAX_OPEN_S * SR:
                 self.cut_at = self.samples  # no pause for a long time: cut anyway
-        if self.cut_at is not None and self.samples >= self.cut_at + LOOKAHEAD_S * SR:
+        # A background guess with nothing said since covers it all: the cut waits until speech
+        # comes again. (Cutting during a pause before the release made the text wait for a new
+        # piece and decode, ~1 s, and doubled the end of a word at the needless cut.)
+        current = self.guess is not None and self.last_voice <= self.guess[0]
+        if self.cut_at is not None and self.samples >= self.cut_at + LOOKAHEAD_S * SR and not current:
             if self.guess:
                 self.guess[1].cancel()  # outdated by the piece; skipped if it hasn't started
             self.pieces.append(self._transcribe(self.cut_at))
@@ -184,6 +194,14 @@ class Session:
         elif (spoke and self.quiet >= SPECULATE_AFTER_S * SR
               # One background guess at a time; a newer one follows when it's done.
               and (self.guess is None or (self.guess[1].done() and self.guess[0] < self.last_voice))):
+            self.guess = (self.samples, self._transcribe(float("inf")))
+
+    def stopping(self):
+        """The hotkey was let go: if speech already ended RELEASE_QUIET_S ago, transcribe it now
+        rather than after the tail. text() uses it only if nothing was said in the tail."""
+        spoke = self.last_voice > self.done_until
+        if (spoke and self.quiet >= RELEASE_QUIET_S * SR
+                and (self.guess is None or (self.guess[1].done() and self.guess[0] < self.last_voice))):
             self.guess = (self.samples, self._transcribe(float("inf")))
 
     def text(self) -> str:
@@ -275,6 +293,7 @@ class Dictation:
         # One transcription at a time: they share the model and the CPU.
         self.executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="murmur-decode")
         self._recording = False
+        self._stopped_at = 0.0
         self._cancelled = False
         self._live = threading.Lock()  # held while a dictation records
         self._in_flight = 0  # dictations started and not yet delivered
@@ -338,6 +357,7 @@ class Dictation:
         if not self._live.acquire(blocking=False):
             return False
         self._recording = True
+        self._stopped_at = 0.0
         self._cancelled = False
         self.hands_free = hands_free
         before, delivered = self._delivered, threading.Event()
@@ -352,6 +372,7 @@ class Dictation:
 
     def finish(self):
         """Stops listening and delivers the transcript."""
+        self._stopped_at = time.perf_counter()  # what the wait for the text is counted from
         self._recording = False
 
     def cancel(self):
@@ -508,6 +529,8 @@ class Dictation:
                 self.on_auto_stop()
             if not self._recording and stop_at is None:
                 stop_at = time.monotonic() + TAIL_S
+                stopped_at = self._stopped_at or time.perf_counter()  # (or it stopped by itself)
+                session.stopping()
             if self._cancelled or (stop_at is not None and time.monotonic() >= stop_at):
                 break
         cancelled = self._cancelled
@@ -527,9 +550,9 @@ class Dictation:
             log.warning("The microphone sent no audio in %.1f s", recorded_s)
             return lambda: self.on_error("The microphone isn't sending any sound. Is it still connected?")
 
-        t0 = time.perf_counter()
         text = self.tidy(session.text())
-        latency_ms = int((time.perf_counter() - t0) * 1000)
+        # From the release: the tail and the wait for a block are part of the wait for the text.
+        latency_ms = int((time.perf_counter() - stopped_at) * 1000)
         log.info("Transcribed in %d %s; room noise %.0f dB, speech above %.0f dB", len(session.pieces) + 1,
                  "piece" if not session.pieces else "pieces", session.noise_db, session.voice_db)
         audio_ms = session.samples * 1000 // SR

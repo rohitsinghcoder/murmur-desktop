@@ -5,7 +5,10 @@ app at github.com/rohitsinghcoder/Murmur; keep behaviour in parity with its Kotl
 
 ## Run
 - `.venv\Scripts\python -m murmur`: tray app. `python -m murmur.console`: terminal test.
-- `python bench.py`: speed test. `python -m pytest`: tests (`requirements-dev.txt`; CI runs
+- `python bench.py`: the model's raw speed. `python scripts/bench_latency.py`: the wait users
+  get (release to text, Session fed in real time); before Oct 2026 changes vs after: short
+  480 -> 323 ms, 22 s 726 -> 592 ms, 22 s with a 2 s pause before release 1098 -> 201 ms.
+- `python -m pytest`: tests (`requirements-dev.txt`; CI runs
   3.11-3.13). `python -m murmur.selftest`: the real App with stand-in hook/tray, off-screen (safe
   beside a running Murmur); checks model, transcription, UIA, spell checker, sounds, window.
 - Model is not in git: `scripts/fetch_model.py` downloads it into `models/` (SHA-256 checked,
@@ -21,9 +24,11 @@ app at github.com/rohitsinghcoder/Murmur; keep behaviour in parity with its Kotl
   Android app's Nemotron streaming model: much better punctuation, and streaming split sentences
   at pauses ("like. Be something"). Live text isn't shown on Windows by design.
 - `dictation.Session` hides the latency: background transcription at every 0.3 s pause (used if
-  nothing was said after it), and pieces finished at pauses once 5 s is open (the pause needed
-  shrinks from 0.35 s to 0.15 s as it grows), each transcribed with 2 s context before and 1.5 s
-  after, keeping only whole words that *began* inside the piece (punctuation and word pieces go
+  nothing was said after it), and at the release if speech ended 0.1 s before it (`stopping`),
+  and pieces finished at pauses once 5 s is open (the pause needed shrinks from 0.35 s to 0.15 s
+  as it grows; forced at 20 s), each transcribed with 2 s context before and 1.5 s after (no
+  more: a cut waits while a background result covers everything said, and is made when speech
+  comes again), keeping only whole words that *began* inside the piece (punctuation and word pieces go
   with their word: kept by token, a "?" timed into the pause went to the next piece, whose decode
   wrote "."). `join` keeps one mark at a cut (the later piece's, but "?"/"!" over ".") and makes
   the first word's capital agree with it (`_agree`, common words only). A pause is quiet below
@@ -37,7 +42,8 @@ app at github.com/rohitsinghcoder/Murmur; keep behaviour in parity with its Kotl
   while the last is transcribed (`busy`). Each ends with one callback, delivered in start order;
   `on_done` carries the `tag` given to `listen()` (the target app). `App` holds back ones that
   finish while another records (`_backlog`) and pastes them when it stops. A stream sending no
-  audio for `MIC_STALL_S` is reopened once, then reported; dictations stop at 30 min.
+  audio for `MIC_STALL_S` is reopened once, then reported; dictations stop at 30 min. The
+  "ready in" time (log, About) counts from the release, tail included.
 - Vocabulary (`vocabulary.py`): Settings > Vocabulary plus the dictionary's write sides become
   hotwords (score 1.5, per stream, so no reload; `bpe.vocab` is made from tokens.txt). Every
   decode then runs twice, plain and with hotwords, at the same time (RTF ~0.14 for both), and
@@ -158,8 +164,11 @@ app at github.com/rohitsinghcoder/Murmur; keep behaviour in parity with its Kotl
 - `__main__.py`: `App(QObject)`; background threads only emit signals, UI work happens on the
   Qt thread. Single instance via QLocalServer: a second launch shows the window and exits.
   `--background` starts in the tray (used by the startup shortcut).
-- Memory: the model is ~670 MB, Chromium's in-process side ~160 MB, the page's renderer process
-  ~130 MB. A closed window is released after `RELEASE_WINDOW_MIN` (`MainWindow.release`; Bridge
+- Memory: private bytes ~1.05 GB once the model is loaded; onnxruntime's arena then grows with
+  the longest piece decoded (~1.3 GB at 12-20 s, ~1.6 GB at 30 s) and keeps it until unload
+  (hence `MAX_OPEN_S` 20). numpy's OpenBLAS would reserve ~350 MB and a thread per core:
+  `OPENBLAS_NUM_THREADS=1` is set before numpy is imported. Chromium's in-process side ~160 MB,
+  the page's renderer process ~130 MB. A closed window is released after `RELEASE_WINDOW_MIN` (`MainWindow.release`; Bridge
   keeps its app-signal connections in `_links` so `detach()` can undo them, or lambdas fire at
   the deleted window). With `save_memory`, `Dictation.unload()` drops the model after
   `IDLE_UNLOAD_MIN`; `listen()` preloads it, so it loads (~3.5 s) while you speak.

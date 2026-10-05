@@ -2,6 +2,10 @@
 
     python -m murmur.console
 """
+import os
+
+os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")  # as in __main__.py
+
 import threading
 import time
 

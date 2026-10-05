@@ -543,3 +543,44 @@ def test_a_long_dictation_keeps_only_the_audio_it_still_needs(run):
     kept = sum(len(f) for f in s.frames) / SR
     assert kept < 10  # the open stretch and the context before it, not all 35 s
     assert s.text().split() == ["w"] * words(33)
+
+
+# Waiting less after the release.
+
+def test_a_pause_before_the_release_doesnt_cut_a_needless_piece(run):
+    """Long speech, then a pause before letting go: the background result covers it all, so the
+    pause isn't cut (that made the text wait for a new piece and another decode)."""
+    feed, calls = run
+    s = feed(speech(10), quiet(2))
+    assert not s.pieces and len(calls) == 1
+    assert s.text().split() == ["w"] * words(10)
+    assert len(calls) == 1  # nothing left to do after the release
+
+
+def test_a_cut_that_waited_hears_only_its_lookahead(run):
+    feed, calls = run
+    s = feed(speech(10), quiet(3), speech(2))  # the cut waits out the pause, then happens
+    assert len(s.pieces) == 1
+    # The first piece: from the start to its cut, plus the lookahead; not the whole pause after.
+    assert calls[1] == pytest.approx(s.done_until / SR + dictation.LOOKAHEAD_S, abs=0.06)
+    assert s.text().split() == ["w"] * words(12)
+
+
+def test_speech_that_ended_just_before_the_release_is_transcribed_at_once(run):
+    feed, calls = run
+    s = feed(speech(1), quiet(0.15))  # too soon after the speech for a background guess
+    assert s.guess is None
+    s.stopping()  # the release
+    assert s.guess is not None and len(calls) == 1
+    assert s.text().split() == ["w"] * words(1)
+    assert len(calls) == 1
+
+
+def test_the_wait_is_counted_from_the_release(mic):
+    d, results, play = mic
+    fake = play(speech(1))
+    d.listen()
+    assert fake.played.wait(5)
+    d.finish()
+    assert d.ended.wait(5)
+    assert results["done"][2] >= dictation.TAIL_S * 1000 - 20  # the tail is part of the wait

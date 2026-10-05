@@ -3,10 +3,15 @@
     python -m murmur                 # opens the window
     python -m murmur --background    # starts in the tray (used when starting with Windows)
 """
+import os
+
+# Before numpy is imported: its OpenBLAS otherwise reserves ~350 MB and a thread per core at
+# start, for matrix maths Murmur never does.
+os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
+
 import ctypes
 import getpass
 import logging
-import os
 import sys
 import threading
 import time
