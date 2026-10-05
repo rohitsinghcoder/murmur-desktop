@@ -6,6 +6,7 @@ text. Typing the text as keystrokes is only a last resort: apps like Electron on
 keystrokes slowly and in bursts, and can drop some.
 """
 import ctypes
+import logging
 import os
 import threading
 import time
@@ -22,6 +23,10 @@ INPUT_KEYBOARD = 1
 KEYEVENTF_KEYUP = 0x2
 KEYEVENTF_UNICODE = 0x4
 VK_CONTROL, VK_V = 0x11, 0x56
+# Held from a combo hotkey, these would turn our Ctrl+V into another shortcut (Ctrl+Shift+V,
+# Ctrl+Alt+V, Win+Ctrl+V). Ctrl itself is harmless: it's part of Ctrl+V.
+VK_SHIFT, VK_MENU, VK_LWIN, VK_RWIN = 0x10, 0x12, 0x5B, 0x5C
+MODIFIERS_WAIT_S = 1.0
 PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 TOKEN_QUERY = 0x8
 TOKEN_INTEGRITY_LEVEL = 25  # TOKEN_INFORMATION_CLASS
@@ -34,6 +39,7 @@ CF_BITMAP, CF_METAFILEPICT, CF_PALETTE, CF_ENHMETAFILE = 2, 3, 9, 14
 _UNCOPYABLE = {CF_BITMAP, CF_METAFILEPICT, CF_PALETTE, 0x80, 0x82, 0x83, 0x8E}  # + owner/display
 # Past this, the clipboard isn't copied (and the text is typed instead): a huge copied image.
 SNAPSHOT_MAX_BYTES = 256 << 20
+log = logging.getLogger(__name__)
 
 for name, args, res in [
     ("OpenClipboard", [wintypes.HWND], wintypes.BOOL),
@@ -100,6 +106,10 @@ class INPUT(ctypes.Structure):
 
 user32.SendInput.argtypes = [wintypes.UINT, ctypes.POINTER(INPUT), ctypes.c_int]
 user32.SendInput.restype = wintypes.UINT
+user32.MapVirtualKeyW.argtypes = [wintypes.UINT, wintypes.UINT]
+user32.MapVirtualKeyW.restype = wintypes.UINT
+user32.GetAsyncKeyState.argtypes = [ctypes.c_int]
+user32.GetAsyncKeyState.restype = ctypes.c_short
 
 
 class GUITHREADINFO(ctypes.Structure):
@@ -194,12 +204,18 @@ def _discard(saved):
             gdi32.DeleteEnhMetaFile(data)
 
 
-def _restore(saved) -> bool:
-    """Puts a snapshot back, kept out of clipboard history (it's already in there)."""
+def _restore(saved, only_if=None) -> bool:
+    """Puts a snapshot back, kept out of clipboard history (it's already in there). With
+    `only_if`, only while the clipboard's sequence number is still that once it's open: opening
+    can wait on another app, which may copy something meanwhile."""
     if not _open_clipboard():
+        log.warning("Couldn't open the clipboard to put back what was on it")
         _discard(saved)
         return False
     try:
+        if only_if is not None and user32.GetClipboardSequenceNumber() != only_if:
+            _discard(saved)
+            return False
         user32.EmptyClipboard()
         for fmt, data in saved:
             if fmt == CF_ENHMETAFILE:
@@ -270,6 +286,21 @@ def _wait_readable(timeout=0.5) -> bool:
     return False
 
 
+def _wait_modifiers_up(timeout=MODIFIERS_WAIT_S):
+    """Waits (a moment at most) until Shift, Alt and Win are let go: a dictation finishes on the
+    first key of a combo hotkey released, and the rest may still be down."""
+    end = time.monotonic() + timeout
+    while (any(user32.GetAsyncKeyState(vk) & 0x8000 for vk in (VK_SHIFT, VK_MENU, VK_LWIN, VK_RWIN))
+           and time.monotonic() < end):
+        time.sleep(0.01)
+
+
+def _ctrl_v() -> list:
+    """Ctrl+V with real scan codes, which remote desktop and virtual machine windows go by."""
+    ctrl, v = user32.MapVirtualKeyW(VK_CONTROL, 0), user32.MapVirtualKeyW(VK_V, 0)
+    return [_key(VK_CONTROL, ctrl), _key(VK_V, v), _key(VK_V, v, KEYEVENTF_KEYUP), _key(VK_CONTROL, ctrl, KEYEVENTF_KEYUP)]
+
+
 def tap(vk: int):
     """Presses and releases one key."""
     _send([_key(vk), _key(vk, flags=KEYEVENTF_KEYUP)])
@@ -286,6 +317,39 @@ def type_keys(text: str):
     _send(inputs)
 
 
+# One paste at a time, and the clipboard a paste is waiting to give back: (token, timer, what was
+# on it, the sequence number of our text). A paste soon after another takes it over, so the
+# user's clipboard, not the first dictation, comes back in the end.
+_lock = threading.Lock()
+_pending = None
+
+
+def _take_pending():
+    """The user's clipboard a paste is still waiting to give back, if our text is still on the
+    clipboard (else it's dropped: something newer was copied)."""
+    global _pending
+    if _pending is None:
+        return None
+    _, timer, saved, ours = _pending
+    _pending = None
+    timer.cancel()
+    if user32.GetClipboardSequenceNumber() == ours:
+        return saved
+    _discard(saved)
+    return None
+
+
+def _restore_later(token):
+    global _pending
+    with _lock:
+        if _pending is None or _pending[0] is not token:
+            return  # taken over by a newer paste
+        _, _, saved, ours = _pending
+        _pending = None
+        # Only if nothing else has been copied in the meantime.
+        _restore(saved, only_if=ours)
+
+
 def paste(text: str, space_before=False) -> str:
     """Puts text into the focused app. Returns how: "paste" or "type", or "copy" when the app
     runs as administrator: Windows drops our keystrokes there, so the text is left on the
@@ -295,26 +359,25 @@ def paste(text: str, space_before=False) -> str:
         return "copy"
     if space_before:
         text = " " + text
-    previous = _snapshot()
-    if previous is None or not _write_clipboard(text):
-        if previous is not None:
-            _restore(previous)  # the failed write may have emptied it
-        type_keys(text)
-        return "type"
-    ours = user32.GetClipboardSequenceNumber()
-    _wait_readable()
-    _send([_key(VK_CONTROL), _key(VK_V), _key(VK_V, flags=KEYEVENTF_KEYUP), _key(VK_CONTROL, flags=KEYEVENTF_KEYUP)])
-
-    def restore():
-        # Only if nothing else has been copied in the meantime.
-        if user32.GetClipboardSequenceNumber() == ours:
-            _restore(previous)
-        else:
-            _discard(previous)
-
-    t = threading.Timer(RESTORE_AFTER_S, restore)
-    t.daemon = True
-    t.start()
+    global _pending
+    with _lock:
+        previous = _take_pending()
+        if previous is None:
+            previous = _snapshot()
+        if previous is None or not _write_clipboard(text):
+            if previous is not None:
+                _restore(previous)  # the failed write may have emptied it
+            type_keys(text)
+            return "type"
+        ours = user32.GetClipboardSequenceNumber()
+        _wait_readable()
+        _wait_modifiers_up()
+        _send(_ctrl_v())
+        token = object()
+        timer = threading.Timer(RESTORE_AFTER_S, _restore_later, args=(token,))
+        timer.daemon = True
+        _pending = (token, timer, previous, ours)
+        timer.start()
     return "paste"
 
 
