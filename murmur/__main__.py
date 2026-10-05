@@ -356,14 +356,17 @@ class App(QObject):
         self._update_tray()
         self.hotkey_changed.emit(self.hotkey)
 
-    def set_option(self, key: str, value):
-        """A setting from the window (see settings.OPTIONS). Dictation reads them as it goes."""
+    def set_option(self, key: str, value) -> bool:
+        """A setting from the window (see settings.OPTIONS). Dictation reads them as it goes.
+        False if the value isn't valid, and nothing changes."""
         if not settings.valid(key, value):
-            return
+            log.warning("Ignored an invalid value for the %s setting", key)
+            return False
         self.settings[key] = value
         settings.save(self.settings)
         self.apply_settings()
         self.status_changed.emit()
+        return True
 
     def apply_settings(self):
         """Hands the settings to the parts that use them: at start and after every change."""

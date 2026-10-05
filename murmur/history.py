@@ -45,8 +45,14 @@ def add(text: str, audio_ms: int, app: str | None):
     global _last_time
     _last_time = max(int(time.time() * 1000), _last_time + 1)
     entry = {"time": _last_time, "text": text, "audioMs": audio_ms, "app": app}
-    with FILE.open("a", encoding="utf-8") as f:
-        f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+    line = (json.dumps(entry, ensure_ascii=False) + "\n").encode("utf-8")
+    with FILE.open("a+b") as f:
+        # A line cut short (power lost mid-write) is skipped by load(); this one mustn't join it.
+        if f.seek(0, os.SEEK_END):
+            f.seek(-1, os.SEEK_END)
+            if f.read(1) != b"\n":
+                line = b"\n" + line
+        f.write(line)
     prune()
 
 
@@ -73,6 +79,13 @@ def prune():
     if not days or not FILE.exists():
         return
     cutoff = (time.time() - days * 86400) * 1000
+    # After every dictation: the oldest (first) line says whether there's anything to drop.
+    with FILE.open(encoding="utf-8") as f:
+        try:
+            if json.loads(f.readline()).get("time", 0) >= cutoff:
+                return
+        except (ValueError, AttributeError):
+            pass  # a damaged line: look at them all
     entries = load()
     kept = [e for e in entries if e.get("time", 0) >= cutoff]
     if len(kept) < len(entries):
@@ -127,17 +140,28 @@ def stats(entries: list[dict]) -> dict:
             "minutesSaved": round(max(0.0, typing - minutes)) if spoke else 0}
 
 
+# The last load, by the file's path, time and size: it's asked for after every dictation and
+# whenever the window or the tray menu opens, and a long history takes a while to read.
+_cache: tuple[tuple, list[dict]] = ((), [])
+
+
 def load() -> list[dict]:
-    """Newest first."""
+    """Newest first. Don't change the entries: they're shared with the next load."""
+    global _cache
     _migrate()
-    if not FILE.exists():
+    try:
+        stat = FILE.stat()
+    except FileNotFoundError:
         return []
-    out = []
-    for line in FILE.read_text(encoding="utf-8").splitlines():
-        try:
-            entry = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-        if entry.get("app") != TRY_IT:
-            out.append(entry)
-    return out[::-1]
+    key = (str(FILE), stat.st_mtime_ns, stat.st_size)
+    if _cache[0] != key:
+        out = []
+        for line in FILE.read_text(encoding="utf-8").splitlines():
+            try:
+                entry = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(entry, dict) and entry.get("app") != TRY_IT:
+                out.append(entry)
+        _cache = (key, out[::-1])
+    return list(_cache[1])

@@ -17,9 +17,9 @@
      Windows treats the strip as the title bar (drag, double-click, snap); the buttons are ours. -->
 <div class="titlebar">
   <div class="window-buttons">
-    <button data-window="minimize" title="Minimize" tabindex="-1">&#xE921;</button>
-    <button data-window="maximize" title="Maximize" tabindex="-1"><span class="max">&#xE922;</span><span class="restore">&#xE923;</span></button>
-    <button data-window="close" class="close" title="Close" tabindex="-1">&#xE8BB;</button>
+    <button data-window="minimize" title="Minimize" aria-label="Minimize" tabindex="-1">&#xE921;</button>
+    <button data-window="maximize" title="Maximize" aria-label="Maximize" tabindex="-1"><span class="max">&#xE922;</span><span class="restore">&#xE923;</span></button>
+    <button data-window="close" class="close" title="Close" aria-label="Close" tabindex="-1">&#xE8BB;</button>
   </div>
 </div>
 <aside class="sidebar">
@@ -28,7 +28,7 @@
     <span class="brand-name">Murmur</span>
   </div>
   <nav>
-    <button class="nav-item active" data-nav="home" title="Home (Ctrl+1)"><span data-icon="home"></span>Home</button>
+    <button class="nav-item active" data-nav="home" title="Home (Ctrl+1)" aria-current="page"><span data-icon="home"></span>Home</button>
     <button class="nav-item" data-nav="words" title="Words (Ctrl+2)"><span data-icon="words"></span>Words</button>
     <button class="nav-item" data-nav="settings" title="Settings (Ctrl+3)"><span data-icon="settings"></span>Settings</button>
     <button class="nav-item" data-nav="about" title="About (Ctrl+4)"><span data-icon="info"></span>About</button>
@@ -95,7 +95,7 @@
     <div class="section-head">
       <h2>History</h2>
       <div class="history-tools">
-        <button class="btn picker slim" data-app-filter aria-haspopup="menu" hidden><span class="picker-text" data-app-name>All apps</span><span data-icon="caret"></span></button>
+        <button class="btn picker slim" data-app-filter aria-haspopup="menu" aria-expanded="false" hidden><span class="picker-text" data-app-name>All apps</span><span data-icon="caret"></span></button>
         <div class="search">
           <span data-icon="search"></span>
           <input type="text" placeholder="Search" data-search spellcheck="false" aria-label="Search history">
@@ -200,7 +200,7 @@
         </div>
         <div class="row-control">
           <button class="btn ghost" data-mic-test>Test</button>
-          <button class="btn picker" data-mic aria-haspopup="menu"><span class="picker-text" data-mic-name>System default</span><span data-icon="caret"></span></button>
+          <button class="btn picker" data-mic aria-haspopup="menu" aria-expanded="false"><span class="picker-text" data-mic-name>System default</span><span data-icon="caret"></span></button>
         </div>
       </div>
       <div class="row">

@@ -70,6 +70,9 @@ MESSAGE_PAD = 30  # around a message's text
 ACTION_GAP = 12  # between a message and its action
 
 
+MAX_STEP_S = 1 / 30  # the longest animation step (Pill._tick)
+
+
 class Spring:
     """A value that springs toward a target with a little overshoot."""
 
@@ -135,11 +138,19 @@ class Pill(QWidget):
         self._message_timer = QTimer(self, singleShot=True, timeout=self._end_message)
         # Placed before it is ever shown; otherwise Windows puts a new window mid-screen.
         self._move_to_cursor_screen()
-        # And again when the taskbar moves or the resolution or scaling changes.
+        # And again when the taskbar moves or the resolution or scaling changes, also on screens
+        # plugged in later.
         for screen in QGuiApplication.screens():
-            screen.availableGeometryChanged.connect(lambda _: self._move_to_cursor_screen())
-        QGuiApplication.instance().screenAdded.connect(lambda _: self._move_to_cursor_screen())
+            self._follow(screen)
+        QGuiApplication.instance().screenAdded.connect(self._screen_added)
         QGuiApplication.instance().screenRemoved.connect(lambda _: self._move_to_cursor_screen())
+
+    def _follow(self, screen):
+        screen.availableGeometryChanged.connect(lambda _: self._move_to_cursor_screen())
+
+    def _screen_added(self, screen):
+        self._follow(screen)
+        self._move_to_cursor_screen()
 
     # State changes (UI thread only).
 
@@ -273,7 +284,9 @@ class Pill(QWidget):
 
     def _tick(self):
         now = time.perf_counter()
-        dt = min(now - self._last, 0.05)
+        # Capped: a busy CPU can stall frames, and the springs are only stable below 0.049 s
+        # steps (at 0.05 one rocked ever wider at a steady 20 fps).
+        dt = min(now - self._last, MAX_STEP_S)
         self._last = now
         self.t += dt
         self.w.step(dt)

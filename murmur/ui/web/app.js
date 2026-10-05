@@ -32,6 +32,9 @@ const APPS = {
   cmd: "Command Prompt", spotify: "Spotify", murmur: "Murmur",
 };
 
+// The page's title bar, which Windows treats as the window's caption (ui/frame.py).
+const TITLEBAR_H = parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--titlebar-h")) || 36;
+
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -118,10 +121,15 @@ function applyState(s) {
   renderSnippets();
 }
 
-// Settings saved as they change. Values go to Murmur as JSON.
+// Settings saved as they change. Values go to Murmur as JSON. One it turns down (past a limit,
+// say) isn't saved: the page then shows what is.
 function setOption(key, value) {
   state.options[key] = value;
-  bridge.setOption(key, JSON.stringify(value));
+  bridge.setOption(key, JSON.stringify(value), (ok) => {
+    if (ok !== false) return;
+    toast("Couldn't save that change", { icon: "alert" });
+    loadState();
+  });
 }
 
 function setSwitch(el, on) { el.setAttribute("aria-checked", !!on); }
@@ -201,21 +209,25 @@ function loadState() { bridge.state((json) => applyState(JSON.parse(json))); }
 
 // Home: stats and history.
 
+const reducedMotion = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
+
 function countUp(el, to) {
   const from = Number(el.dataset.value || 0);
   el.dataset.value = to;
-  if (from === to) { el.textContent = to.toLocaleString(); return; }
+  cancelAnimationFrame(el.counting); // stats can come twice in a row: one count at a time
+  if (from === to || reducedMotion()) { el.textContent = to.toLocaleString(); return; }
   const start = performance.now();
   const step = (now) => {
     const t = Math.min(1, (now - start) / 600);
     const eased = 1 - Math.pow(1 - t, 3);
     el.textContent = Math.round(from + (to - from) * eased).toLocaleString();
-    if (t < 1) requestAnimationFrame(step);
+    if (t < 1) el.counting = requestAnimationFrame(step);
   };
-  requestAnimationFrame(step);
+  el.counting = requestAnimationFrame(step);
 }
 
 function applyStats(s) {
+  applyStats.last = s;
   // Nothing to count yet on a first run: four zeros would only be in the way of the checklist.
   $("[data-stats]").hidden = !s.dictations;
   countUp($('[data-stat="words"]'), s.words);
@@ -230,12 +242,30 @@ function applyStats(s) {
     + (s.minutesSaved >= 1 ? `<span class="sep">·</span><b>${saved}</b> saved` : "");
 }
 
+// History comes again after every dictation and whenever the window is shown. The list is only
+// redrawn when it changed, with only new rows animating in, and the row that had focus keeps it:
+// a redraw would otherwise take a keyboard user's place and replay every row's entrance.
+let historyLoaded = false;
+
 function loadHistory() {
   bridge.history((json) => {
     const data = JSON.parse(json);
-    entries = data.entries;
+    const fresh = data.entries;
+    const same = historyLoaded && fresh.length === entries.length
+      && fresh.every((e, i) => e.time === entries[i].time && e.text === entries[i].text);
+    const known = new Set(entries.map((e) => e.time));
+    const dictated = historyLoaded && data.stats.dictations > (applyStats.last?.dictations ?? 0);
+    const firstLoad = !historyLoaded;
+    entries = fresh;
+    historyLoaded = true;
     applyStats(data.stats);
-    renderHistory();
+    $("[data-greeting]").textContent = greeting();
+    // A dictation anywhere counts as trying the shortcut, not just one into the try-it box.
+    if (dictated && !setup.try) { setup.try = true; renderSetup(); }
+    if (same) return;
+    const focused = document.activeElement?.closest?.(".entry")?.dataset.time;
+    renderHistory(firstLoad ? () => true : (e) => !known.has(e.time));
+    if (focused) $(`.entry[data-time="${focused}"]`)?.focus({ preventScroll: true });
   });
 }
 
@@ -290,9 +320,10 @@ function pickApp() {
 // History is drawn a page at a time; "Show more" adds the next page below.
 const PAGE = 100;
 let limit = PAGE;
-let list = { shown: [], rendered: 0, re: null, lastDay: null, group: null };
+let list = { shown: [], rendered: 0, re: null, lastDay: null, group: null, isNew: () => true };
 
-function renderHistory() {
+// `isNew(entry)`: whether its row animates in (all of them, unless only some are new).
+function renderHistory(isNew = () => true) {
   const box = $("[data-history]");
   const query = $("[data-search]").value.trim();
   const re = query ? new RegExp(query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "gi") : null;
@@ -300,7 +331,7 @@ function renderHistory() {
   const shown = entries.filter((e) => e.time !== pending?.entry.time
     && (!appFilter || appName(e.app) === appFilter) && (!re || e.text.search(re) >= 0));
   box.replaceChildren();
-  list = { shown, rendered: 0, re, lastDay: null, group: null };
+  list = { shown, rendered: 0, re, lastDay: null, group: null, isNew };
 
   if (!shown.length) {
     const empty = document.createElement("div");
@@ -340,9 +371,10 @@ function appendRows(upTo) {
       section.append(label, list.group);
       box.append(section);
     }
-    list.group.append(entryRow(e, when, i, list.re));
+    list.group.append(entryRow(e, when, i, list.re, list.isNew(e)));
   });
   list.rendered += page.length;
+  list.isNew = () => true; // "Show more" rows always come in
 
   const left = list.shown.length - list.rendered;
   if (left > 0) {
@@ -397,11 +429,12 @@ function fixTarget(el, x, y) {
 // A row. Copying is the button on the row, Enter, or the menu: a click on the row itself does
 // nothing, so selecting a word (to fix it) never replaces what's on the clipboard. Delete is
 // behind the "More" icon or a right-click, so it always takes two steps.
-function entryRow(e, when, i, re) {
+function entryRow(e, when, i, re, enter = true) {
   const row = document.createElement("div");
-  row.className = "entry";
+  row.className = enter ? "entry enter" : "entry";
+  row.dataset.time = e.time;
   row.tabIndex = 0;
-  row.style.animationDelay = `${Math.min(i, 12) * 18}ms`;
+  if (enter) row.style.animationDelay = `${Math.min(i, 12) * 18}ms`;
   row.innerHTML = `
     <div class="entry-time"></div>
     <div><div class="entry-text"></div><div class="entry-meta"></div></div>
@@ -467,25 +500,39 @@ function removeEntry(e, row) {
   commitDelete();
   pending = { entry: e, row, timer: setTimeout(commitDelete, 4000) };
   row.classList.add("removing");
-  setTimeout(() => {
+  const hide = () => {
     if (pending?.row !== row) return;
-    // Close the gap it leaves, then hide it (and its day, if it was the day's last).
-    row.animate([{ height: `${row.offsetHeight}px` }, { height: "0px", paddingTop: "0px", paddingBottom: "0px" }],
-      { duration: 200, easing: "ease-out" }).onfinish = () => {
+    row.hidden = true;
+    syncDay(row); // and its day, if it was the day's last
+  };
+  if (reducedMotion()) { hide(); } else {
+    setTimeout(() => {
       if (pending?.row !== row) return;
-      row.hidden = true;
-      syncDay(row);
-    };
-  }, 200);
+      // Close the gap it leaves, then hide it.
+      row.animate([{ height: `${row.offsetHeight}px` }, { height: "0px", paddingTop: "0px", paddingBottom: "0px" }],
+        { duration: 200, easing: "ease-out" }).onfinish = hide;
+    }, 200);
+  }
   toast("Deleted", { icon: "trash", action: "Undo", onAction: undoDelete });
 }
 
 function commitDelete() {
   if (!pending) return;
-  const { entry } = pending;
+  const { entry, row } = pending;
   clearTimeout(pending.timer);
   pending = null;
   entries = entries.filter((x) => x.time !== entry.time);
+  const at = list.shown.indexOf(entry);
+  if (at >= 0) {
+    list.shown.splice(at, 1);
+    if (at < list.rendered) list.rendered--;
+  }
+  // Deleting another one at once can cut its exit short; the list isn't redrawn after.
+  if (row.isConnected && !row.hidden) {
+    row.getAnimations().forEach((a) => a.cancel());
+    row.hidden = true;
+    syncDay(row);
+  }
   bridge.deleteEntry(entry.time);
 }
 
@@ -509,15 +556,22 @@ function syncDay(row) {
 
 // A small menu at a point (or, with alignRight, ending at it). An item may have a `hint` on its
 // right, like a count.
+let menuOpener = null; // where focus goes back to when the menu closes
+
 function openMenu(x, y, items, alignRight = false) {
   closeFix();
   const menu = $("[data-menu]");
+  // A row's buttons only show on hover or focus: focus goes back to the row itself.
+  const active = document.activeElement;
+  menuOpener = active?.closest?.(".entry") || active;
+  if (menuOpener?.hasAttribute?.("aria-haspopup")) menuOpener.setAttribute("aria-expanded", "true");
   menu.replaceChildren(...items.map((item) => {
     const b = document.createElement("button");
+    b.setAttribute("role", "menuitem");
     if (item.danger) b.className = "danger";
     b.innerHTML = `${item.icon ? svg(item.icon, 16) : '<span class="menu-gap"></span>'}<span class="menu-label">${esc(item.label)}</span>`
       + (item.hint ? `<span class="menu-hint">${esc(item.hint)}</span>` : "");
-    b.onclick = () => { closeMenu(); item.action(); };
+    b.onclick = () => { closeMenu(true); item.action(); };
     return b;
   }));
   menu.hidden = false;
@@ -527,17 +581,26 @@ function openMenu(x, y, items, alignRight = false) {
   menu.querySelector("button").focus();
 }
 
-// Puts a floating box at a point, kept inside the window.
+// Puts a floating box at a point, kept inside the window and below the title bar (which drags
+// the window). Its layout size: the opening animation scales what getBoundingClientRect says.
 function place(el, x, y, alignRight = false) {
-  const { width, height } = el.getBoundingClientRect();
+  const width = el.offsetWidth, height = el.offsetHeight;
+  const top = TITLEBAR_H + 4;
   const left = alignRight ? x - width : x;
   el.style.left = `${Math.max(8, Math.min(left, innerWidth - width - 8))}px`;
-  el.style.top = `${Math.max(8, Math.min(y, innerHeight - height - 8))}px`;
+  el.style.top = `${Math.max(top, Math.min(y, innerHeight - height - 8))}px`;
 }
 
-function closeMenu() {
+// With `refocus`, focus goes back to what opened the menu, if it was in the menu (Esc, Tab, an
+// item chosen from the keyboard), rather than being dropped on the page.
+function closeMenu(refocus = false) {
   const menu = $("[data-menu]");
-  if (!menu.hidden) { menu.hidden = true; menu.classList.remove("open"); }
+  if (menu.hidden) return;
+  const inside = menu.contains(document.activeElement);
+  menu.hidden = true;
+  menu.classList.remove("open");
+  if (menuOpener?.hasAttribute?.("aria-haspopup")) menuOpener.setAttribute("aria-expanded", "false");
+  if (refocus && inside && menuOpener?.isConnected) menuOpener.focus({ preventScroll: true });
 }
 
 // Home: fixing a word from History. It goes in Words like one added there: "Rohid" -> "Rohit"
@@ -625,8 +688,10 @@ function onSpeed(text) {
 
 let mics = { default: null, devices: [] };
 
-function loadMics(then) {
-  bridge.microphones((json) => { mics = JSON.parse(json); showMic(); if (then) then(); });
+// `refresh` looks for microphones plugged in since, which restarts the audio system: only when
+// the list is opened.
+function loadMics(then, refresh = false) {
+  bridge.microphones(refresh, (json) => { mics = JSON.parse(json); showMic(); if (then) then(); });
 }
 
 function showMic() {
@@ -728,12 +793,17 @@ function removeWord(e) {
   toast(`Removed “${short(e.word)}”`, { icon: "trash", action: "Undo", onAction: () => { commitWords(...before); flashWord(e.word); } });
 }
 
-// Lists aren't redrawn under a row being edited (state comes again after every dictation).
+// Lists aren't redrawn under a row being edited (state comes again after every dictation), nor
+// when what they show hasn't changed: Murmur echoes every change made here, and a redraw then
+// would drop the focus and the highlight on the row just saved.
 function renderWords(force = false) {
   const list = $("[data-word-list]");
   if (!force && $(".editing", list)) return;
   const learned = new Set(state.learnedWords || []);
   const words = wordList();
+  const key = JSON.stringify([words, [...learned]]);
+  if (!force && key === list.dataset.key) return;
+  list.dataset.key = key;
   list.replaceChildren(...words.map((e) => wordRow(e, learned.has(e.word))));
   list.hidden = !words.length;
 }
@@ -824,7 +894,8 @@ function putSnippet(say, text, old = null) {
 
 function removeSnippet(pair) {
   const before = state.options.snippets;
-  setOption("snippets", before.filter((p) => p !== pair));
+  // By value: the row may be older than the state (it's only redrawn when the list changes).
+  setOption("snippets", before.filter((p) => p[0] !== pair[0] || p[1] !== pair[1]));
   renderSnippets(true);
   toast(`Removed “${short(pair[0])}”`, { icon: "trash", action: "Undo", onAction: () => { setOption("snippets", before); renderSnippets(true); } });
 }
@@ -833,6 +904,9 @@ function renderSnippets(force = false) {
   const list = $("[data-pair-list]", $("[data-snippets]"));
   if (!force && $(".editing", list)) return;
   const pairs = [...state.options.snippets].sort((a, b) => byText(a[0], b[0]));
+  const key = JSON.stringify(pairs);
+  if (!force && key === list.dataset.key) return;
+  list.dataset.key = key;
   list.replaceChildren(...pairs.map((pair) => snippetRow(pair)));
   list.hidden = !pairs.length;
 }
@@ -1023,7 +1097,10 @@ function showPage(name) {
   if (name !== "settings") { confirmClear(false, false); stopMicTest(); }
   if (name === "settings") loadMics();
   if (recording && name !== "settings") { bridge.cancelHotkey(); setRecording(false); }
-  $$("[data-nav]").forEach((b) => b.classList.toggle("active", b.dataset.nav === name));
+  $$("[data-nav]").forEach((b) => {
+    b.classList.toggle("active", b.dataset.nav === name);
+    if (b.dataset.nav === name) b.setAttribute("aria-current", "page"); else b.removeAttribute("aria-current");
+  });
   $$("[data-page]").forEach((p) => p.classList.toggle("active", p.dataset.page === name));
   $("main").scrollTop = 0;
   syncMicCheck();
@@ -1031,7 +1108,15 @@ function showPage(name) {
 
 function wire() {
   $$("[data-window]").forEach((b) => (b.onclick = () => bridge.window(b.dataset.window)));
-  addEventListener("blur", () => document.documentElement.classList.add("inactive"));
+  // No zooming (Ctrl+wheel, or a touchpad pinch): Windows' hit test of the title bar and its
+  // buttons is in unzoomed pixels (ui/frame.py), so a zoomed page's buttons would drag instead.
+  addEventListener("wheel", (e) => { if (e.ctrlKey) e.preventDefault(); }, { passive: false });
+  addEventListener("blur", () => {
+    document.documentElement.classList.add("inactive");
+    // A new shortcut is only taken while this window has focus: the hook takes every key from
+    // every app while recording, and one pressed in another app (Ctrl+C) isn't meant for it.
+    if (recording) { bridge.cancelHotkey(); setRecording(false); }
+  });
   addEventListener("focus", () => document.documentElement.classList.remove("inactive"));
   $$("[data-nav]").forEach((b) => (b.onclick = () => showPage(b.dataset.nav)));
   let debounce;
@@ -1072,7 +1157,7 @@ function wire() {
   };
   wireRadios($('[data-radios="theme"]'), (theme) => bridge.setTheme(theme));
   $$("[data-startup]").forEach((b) => (b.onclick = () => setStartup(!isOn(b))));
-  $("[data-mic]").onclick = () => loadMics(pickMic);
+  $("[data-mic]").onclick = () => loadMics(pickMic, true);
   $("[data-mic-test]").onclick = () => (micTest.on ? stopMicTest() : startMicTest());
   wireRadios($('[data-radios="keep_history"]'), (v) => setOption("keep_history", v));
   wireWords();
@@ -1111,7 +1196,7 @@ function wire() {
   document.addEventListener("keydown", (e) => {
     const menu = $("[data-menu]");
     if (menu.hidden) return;
-    if (e.key === "Escape") { e.preventDefault(); closeMenu(); }
+    if (e.key === "Escape" || e.key === "Tab") { e.preventDefault(); closeMenu(true); }
     if (e.key === "ArrowDown" || e.key === "ArrowUp") {
       e.preventDefault();
       const buttons = $$("button", menu);
@@ -1138,6 +1223,7 @@ function connect(b) {
   b.maximizedChanged.connect((on) => {
     document.documentElement.classList.toggle("maximized", on);
     $('[data-window="maximize"]').title = on ? "Restore" : "Maximize";
+    $('[data-window="maximize"]').setAttribute("aria-label", on ? "Restore" : "Maximize");
   });
   loadState();
   loadHistory();
@@ -1182,7 +1268,7 @@ function sampleBridge() {
       dataDir: "C:\\Users\\you\\.murmur", theme, resolvedTheme: resolved(), startup, options, paused,
       learnedWords: ["Rohit", "JSON"].filter((w) => options.vocabulary.includes(w) || options.dictionary.some(([, x]) => x === w)),
     })),
-    setOption(key, value) { options[key] = JSON.parse(value); stateChanged.emit(); },
+    setOption(key, value, cb) { options[key] = JSON.parse(value); setTimeout(() => stateChanged.emit()); cb?.(true); },
     setTheme(t) { theme = t; stateChanged.emit(); },
     themeShown() {}, window() {},
     setPaused(p) { paused = p; stateChanged.emit(); },
@@ -1199,7 +1285,7 @@ function sampleBridge() {
     stopMicCheck() { clearInterval(micTimer); },
     setStartup(on) { setTimeout(() => { startup = on; startupChanged.emit(""); }, 400); },
     history: (cb) => cb(JSON.stringify({ entries: sample, stats: stats() })),
-    microphones: (cb) => cb(JSON.stringify({
+    microphones: (refresh, cb) => cb(JSON.stringify({
       default: "Microphone Array (Realtek(R) Audio)",
       devices: ["Microphone Array (Realtek(R) Audio)", "Headset Microphone (Jabra Evolve2 65)"],
     })),

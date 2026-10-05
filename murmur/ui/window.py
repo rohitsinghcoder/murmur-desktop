@@ -30,6 +30,9 @@ LINKS = {
     "android": "https://github.com/rohitsinghcoder/Murmur",
 }
 DEFAULT_HOTKEY = ["rctrl"]
+# A dictation's history update waits until the bar's check mark has played (pill.TICK_MS):
+# reading a long history back takes the UI thread a while.
+HISTORY_DELAY_MS = 900
 log = logging.getLogger("murmur.window")
 
 
@@ -49,11 +52,13 @@ class Bridge(QObject):
     def __init__(self, app):
         super().__init__()
         self.app = app
+        self._history_timer = QTimer(self, singleShot=True, interval=HISTORY_DELAY_MS,
+                                     timeout=self.historyChanged.emit)
         # Kept, so detach() can undo them when the window is released (see MainWindow.release).
         self._links = [
             (app.status_changed, self.stateChanged),
             (app.hotkey_changed, lambda _: self.stateChanged.emit()),
-            (app.history_changed, self.historyChanged),
+            (app.history_changed, self._history_later),
             (app.hotkey_recorded, self._recorded),
             (app.speed_result, self.speedResult),
             (app.theme_changed, lambda _: self.stateChanged.emit()),
@@ -68,7 +73,14 @@ class Bridge(QObject):
         for signal, slot in self._links:
             signal.disconnect(slot)
         self._links = []
+        self._history_timer.stop()
         self.monitor.stop()
+
+    def _history_later(self):
+        """History changed (a dictation): the page reads it again shortly, if it's on screen.
+        Hidden, it reads it when shown (MainWindow.bring_to_front)."""
+        if self.app.window is not None and self.app.window.isVisible():
+            self._history_timer.start()
 
     @Slot(result=str)
     def state(self) -> str:
@@ -150,17 +162,18 @@ class Bridge(QObject):
     def window(self, action: str):
         self.windowAction.emit(action)
 
-    @Slot(str, str)
-    def setOption(self, key: str, value: str):
-        """Changes a setting; the value comes as JSON."""
-        self.app.set_option(key, json.loads(value))
+    @Slot(str, str, result=bool)
+    def setOption(self, key: str, value: str) -> bool:
+        """Changes a setting; the value comes as JSON. False if it wasn't valid (not saved)."""
+        return self.app.set_option(key, json.loads(value))
 
-    @Slot(result=str)
-    def microphones(self) -> str:
-        """The microphones to choose from, looking again for ones plugged in since the last time
-        (only while nothing is recording: that restarts the audio system)."""
+    @Slot(bool, result=str)
+    def microphones(self, refresh: bool) -> str:
+        """The microphones to choose from. With `refresh`, looking again for ones plugged in since
+        the last time: only when the list is opened, and only while nothing is recording, as that
+        restarts the audio system (and closes the mic kept open between dictations)."""
         a = self.app
-        if not (a.dictation and a.dictation.busy) and not self.monitor.running:
+        if refresh and not (a.dictation and a.dictation.busy) and not self.monitor.running:
             try:
                 if a.dictation:
                     a.dictation.close()  # the stream kept open between dictations
@@ -259,7 +272,9 @@ class MainWindow(QWidget):
         self.profile = QWebEngineProfile(self)
         page = _Page(self.profile, self.view)
         self.view.setPage(page)
-        self.view.setContextMenuPolicy(Qt.NoContextMenu)
+        # Chromium's menu, for Cut, Copy and Paste in text fields: the page turns it off
+        # everywhere else (app.js, "contextmenu").
+        self.view.setContextMenuPolicy(Qt.DefaultContextMenu)
         self.bridge = Bridge(app)
         self.channel = QWebChannel(page)
         self.channel.registerObject("murmur", self.bridge)
