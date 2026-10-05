@@ -1,18 +1,18 @@
 """Tidies a transcript before it is shown or typed: drops hesitation sounds like "um" and "uh".
 
-Port of the Android app's Cleanup.kt.
+Port of the Android app's Cleanup.kt (as of its commit 47e85ab); tests/test_android.py holds
+its tests.
 """
 import re
 
 from . import numbers
 
-# um, umm, uhm, uh, uhh, ah, ahh, aah, er, erm, hm, hmm, mm. "er" and "ah" are only filler on
-# their own; the word boundaries keep "err", "ahead" and similar words intact.
-_filler = re.compile(r",?\s*\b(?:u+h*m+|u+h+|a+h+|e+rm*|h+m+|m{2,})\b,?", re.IGNORECASE)
-_space_before_punct = re.compile(r"\s+([,.?!])")
-_double_comma = re.compile(r",+([,.?!])")
-_sentence_start = re.compile(r"([.?!]\s+)([^\W\d_])")
-_spaces = re.compile(r"\s{2,}")
+# um, umm, uhm, uh, uhh, ah, ahh, aah, er, erm, hm, hmm, mm, with a comma on either side.
+# "er" and "ah" are only filler on their own: the lookarounds keep "err", "ahead" and similar
+# words, and hyphenated "uh-huh", "uh-oh" and "mm-hmm", which mean something.
+_filler = re.compile(r",?\s*(?<![\w'-])(?:u+h*m+|u+h+|a+h+|e+rm*|h+m+|m{2,})(?![\w'-]),?", re.IGNORECASE)
+_LEADING_PUNCT = ",.?!;: "
+_CLOSERS = ",.;:?!)]…"
 
 
 def tidy(text: str) -> str:
@@ -23,10 +23,39 @@ def tidy(text: str) -> str:
 def remove_fillers(text: str) -> str:
     if not _filler.search(text):
         return text
-    cleaned = _filler.sub(" ", text)
-    cleaned = _space_before_punct.sub(r"\1", cleaned)
-    cleaned = _double_comma.sub(r"\1", cleaned)
-    cleaned = _spaces.sub(" ", cleaned).strip().lstrip(",.?! ")
-    # Removing a sentence-opening "Um," leaves the next word lowercase.
-    cleaned = _sentence_start.sub(lambda m: m.group(1) + m.group(2).upper(), cleaned)
-    return cleaned[:1].upper() + cleaned[1:]
+    out = ""
+    # A filler was just dropped: the next text decides the spacing and capitalization.
+    pending = False
+    filler_capitalized = False
+
+    def append(segment: str):
+        nonlocal out, pending
+        if not pending:
+            out += segment
+            return
+        before = out[-1:]
+        inside_quote = before == '"' and out.count('"') % 2 == 1
+        opens_clause = not before or before in "(“" or inside_quote
+        starts_sentence = not before or before in ".?!"
+        # "Um." at the start of a sentence leaves only its punctuation behind: drop it too.
+        s = segment.lstrip(_LEADING_PUNCT) if opens_clause or starts_sentence else segment.lstrip()
+        if not s:
+            return
+        pending = False
+        if starts_sentence or (opens_clause and filler_capitalized):
+            s = s[0].upper() + s[1:]
+        closes_quote = s[0] == '"' and out.count('"') % 2 == 1
+        if not opens_clause and s[0] not in _CLOSERS and s[0] != "”" and not closes_quote:
+            out += " "
+        out += s
+
+    pos = 0
+    for m in _filler.finditer(text):
+        append(text[pos:m.start()])
+        if not pending:
+            out = out.rstrip()
+            pending = True
+            filler_capitalized = next((c.isupper() for c in m.group() if c.isalpha()), False)
+        pos = m.end()
+    append(text[pos:])
+    return out

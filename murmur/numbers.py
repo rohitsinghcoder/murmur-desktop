@@ -2,7 +2,8 @@
 
 "twenty twenty five" → 2025, "fifty percent" → 50%, "three thirty pm" → 3:30 PM, "twenty five
 dollars" → $25. Small numbers on their own stay words ("one thing", "two of them"), and anything
-ambiguous is left as spoken. Port of the Android app's Numbers.kt.
+ambiguous is left as spoken. Port of the Android app's Numbers.kt (as of its commit 47e85ab);
+tests/test_android.py holds its tests. `tidy_digits` is Windows' own.
 """
 import re
 from dataclasses import dataclass
@@ -20,8 +21,21 @@ _joiner = re.compile(r"[ \t-]+")
 _percent = re.compile(r"^[ -]?(?:percent|per cent)\b", re.IGNORECASE)
 _currency = re.compile(r"^ (dollars?|rupees?|euros?)\b", re.IGNORECASE)
 _ampm = re.compile(r"^ ?([ap])\.? ?m(?![a-z])(\.)?", re.IGNORECASE)
+# "Which one am I?": a bare "am" followed by "I" is the verb.
+_am_verb = re.compile(r"^ ?am [Ii]\b")
 _keeps_digits = re.compile(r"^ (?:lakhs?|crores?|o'clock)\b", re.IGNORECASE)
-_decade_next = re.compile(r"^ (?:\w+ties|hundreds|thousands|millions)\b", re.IGNORECASE)
+_decade_next = re.compile(
+    r"^ (?:twenties|thirties|forties|fifties|sixties|seventies|eighties|nineties|hundreds|thousands|millions)\b",
+    re.IGNORECASE)
+# An ordinal right after the number: "twenty-first", "one hundred and first", "twenty second".
+_ordinal_next = re.compile(
+    r"^(?:[ -]+and)?[ -]+(first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|"
+    r"tenth|eleventh|twelfth|\w+teenth|\w+ieth|hundredth|thousandth|millionth|billionth)\b",
+    re.IGNORECASE)
+ORDINAL_UNITS = {"first": "1st", "third": "3rd", "fourth": "4th", "fifth": "5th",
+                 "sixth": "6th", "seventh": "7th", "eighth": "8th", "ninth": "9th"}
+# The run continues a number that was left as words: "a hundred and fifty".
+_scale_before = re.compile(r"(?:hundred|thousand|million|billion)(?:[ -]+and)?[ -]+$", re.IGNORECASE)
 TIME_CUES = {"at", "by", "around", "till", "until", "from", "after", "before", "about"}
 
 
@@ -96,7 +110,8 @@ def format(text: str) -> str:
         prev = None
         if i > 0 and not text[words[i - 1].end():first.start()].strip():
             prev = words[i - 1].group().lower()
-        written = _write(items, run[0], prev, text[end:])
+        continues = _scale_before.search(text[max(0, first.start() - 20):first.start()])
+        written = None if continues else _write(items, run[0], prev, text[end:])
         if written is not None:
             out.append(text[pos:first.start()])
             out.append(written[0])
@@ -149,8 +164,8 @@ def _parse(w: list[str]) -> tuple[list[Num], int]:
         if t == "point":
             j = i + 1
             digits = ""
-            while j < len(w) and (_small(w[j]) if _small(w[j]) is not None else 10) < 10:
-                digits += str(_small(w[j]))
+            while j < len(w) and (w[j] == "oh" or (_small(w[j]) if _small(w[j]) is not None else 10) < 10):
+                digits += str(_small(w[j]) or 0)
                 j += 1
             if count == 0 or not digits:
                 break
@@ -213,6 +228,15 @@ def _write(items: list[Num], first_word: str, prev: str | None, rest: str) -> tu
         return None
     a = items[0]
 
+    # Ordinals stay words ("one hundred and first", "the twenty second"), except a tens word and
+    # an ordinal unit written together: "twenty-first" → 21st.
+    if m := _ordinal_next.search(rest):
+        unit = ORDINAL_UNITS.get(m.group(1).lower())
+        tens = 20 <= a.value % 100 <= 90 and a.value % 10 == 0 and not a.decimals and a.scale is None
+        if unit and len(items) == 1 and tens and "and" not in m.group(0).lower():
+            return f"{a.value // 10}{unit}", len(m.group(0))
+        return None
+
     # Years: "nineteen ninety nine", "twenty twenty five", "twenty oh five".
     if first_word in ("nineteen", "twenty"):
         if len(items) == 2 and a.words == 1 and not items[1].decimals and not items[1].oh and 10 <= items[1].value <= 99:
@@ -223,8 +247,10 @@ def _write(items: list[Num], first_word: str, prev: str | None, rest: str) -> tu
         return "24/7", 0
 
     # Times: "three thirty pm", "at ten fifteen", "seven am".
-    meridiem = _ampm.search(rest)
-    if a.words == 1 and 1 <= a.value <= 12 and (meridiem or (prev is not None and prev in TIME_CUES)):
+    meridiem = None if _am_verb.search(rest) else _ampm.search(rest)
+    unit_next = _percent.search(rest) or _currency.search(rest)  # "about three fifty dollars"
+    if (a.words == 1 and 1 <= a.value <= 12 and not unit_next
+            and (meridiem or (prev is not None and prev in TIME_CUES))):
         minutes = None
         if len(items) == 2 and not items[1].decimals and not items[1].oh and 10 <= items[1].value <= 59:
             minutes = items[1].value

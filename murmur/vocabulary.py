@@ -82,8 +82,9 @@ def variants(term: str) -> list[str]:
     return list(dict.fromkeys(f for f in forms if f))
 
 
-def _words(tokens: Tokens) -> list[Tokens]:
-    """Tokens grouped into words: a piece starting with a space starts a word."""
+def words(tokens: Tokens) -> list[Tokens]:
+    """Tokens grouped into words: a piece starting with a space starts a word; punctuation and
+    the rest of a word go with the word before."""
     words: list[Tokens] = []
     for piece, t in tokens:
         if piece.startswith(" ") or not words:
@@ -113,7 +114,7 @@ class Vocabulary:
     def merge(self, plain: Tokens, steered: Tokens) -> Tokens:
         """`plain` with the words `steered` (decoded with the hotwords) put a term in place of,
         where those sound like what `plain` heard."""
-        pw, sw = _words(plain), _words(steered)
+        pw, sw = words(plain), words(steered)
         matcher = SequenceMatcher(None, [_key(_text(w)) for w in pw], [_key(_text(w)) for w in sw], autojunk=False)
         out: list[Tokens] = []
         for op, i1, i2, j1, j2 in matcher.get_opcodes():

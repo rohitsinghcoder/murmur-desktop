@@ -25,7 +25,7 @@ from typing import Callable
 import numpy as np
 import sounddevice as sd
 
-from . import cleanup, engine, vocabulary
+from . import casing, cleanup, engine, vocabulary
 
 log = logging.getLogger(__name__)
 SR = engine.SAMPLE_RATE
@@ -42,6 +42,10 @@ VOICE_DB = -45.0
 # leaves VOICE_DB in charge.
 NOISE_MARGIN_DB = 10.0
 NOISE_WINDOW_S = 3.0
+# While speech goes on, frames down to this much quieter still count as speech (but always this
+# much above the room). Without it, "Let me know what you think" lost a softer "think".
+HOLD_DB = 6.0
+HOLD_ABOVE_NOISE_DB = 4.0
 # Transcribe in the background after this much quiet following speech.
 SPECULATE_AFTER_S = 0.3
 # Once this much speech is unfinished, finish it at the next pause of CUT_PAUSE_S...
@@ -130,14 +134,18 @@ class Session:
         return self.frames[0] if self.frames else np.zeros(0, np.float32)
 
     def _transcribe(self, keep_to: float) -> Future:
-        """Text heard between `done_until` and `keep_to` (samples), transcribed with context."""
+        """Text heard between `done_until` and `keep_to` (samples), transcribed with context.
+        Whole words, by when each began: a word's pieces and the punctuation after it can be
+        heard either side of the cut ("spr|int", "memory|?"), and each piece's decode would
+        then add its own (a doubled "sprintint", a "?" turned into a ".")."""
         start = max(0, self.done_until - int(CONTEXT_S * SR))
         audio = self._audio()[start:]
         keep_from = self.done_until
 
         def run() -> str:
-            pieces = self.decode(audio)
-            return "".join(tok for tok, t in pieces if keep_from <= start + t * SR < keep_to)
+            heard = vocabulary.words(self.decode(audio))
+            return "".join(tok for word in heard if keep_from <= start + word[0][1] * SR < keep_to
+                           for tok, _ in word)
 
         return self.executor.submit(run)
 
@@ -147,7 +155,10 @@ class Session:
         loudness = db(frame)
         self.loudest = max(self.loudest, loudness)
         self.recent.append(loudness)
-        if loudness > self.voice_db:
+        # Speech trails off: once going, it counts down to HOLD_DB quieter, so a softly spoken
+        # last word isn't taken for the pause after it (and left out of the background result).
+        speech = self.voice_db if self.quiet else max(self.voice_db - HOLD_DB, self.noise_db + HOLD_ABOVE_NOISE_DB)
+        if loudness > speech:
             self.last_voice = self.samples
             self.quiet = 0
         else:
@@ -201,8 +212,26 @@ def join(pieces: list[str]) -> str:
                 piece = head[1:]
             else:
                 out, piece = tail[:-1], head
+        if tail and piece.lstrip()[:1] not in PUNCTUATION:
+            piece = _agree(out, piece)
         out += piece
     return out
+
+
+def _agree(before: str, piece: str) -> str:
+    """The first word after a cut, capitalised as the punctuation before it says: each piece was
+    decoded on its own, and may have started a sentence where the other didn't ("file. every",
+    "said, That"). Only common words lose a capital, as with casing.continue_sentence."""
+    head = piece.lstrip()
+    lead, word = piece[:len(piece) - len(head)], head.split()[0].rstrip(PUNCTUATION) if head else ""
+    if not word:
+        return piece
+    if before.rstrip()[-1:] in ".?!":
+        if word[0].islower():
+            return lead + head[0].upper() + head[1:]
+    elif word[0].isupper() and word != "I" and not word.isupper() and word.lower() in casing.COMMON:
+        return lead + head[0].lower() + head[1:]
+    return piece
 
 
 class Dictation:

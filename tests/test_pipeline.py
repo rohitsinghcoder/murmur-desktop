@@ -50,3 +50,13 @@ def test_settings_validation():
     assert settings.valid("digits", False)
     assert not settings.valid("digits", "no")
     assert not settings.valid("hotkey", ["f9"])  # changed through its own slot
+
+
+def test_vocabulary_words_that_are_ordinary_words_stay_as_said():
+    # "React" is listened for, but "react" said as a verb isn't capitalised.
+    s = {**DEFAULTS, "vocabulary": ["React", "Linear", "sherpa-onnx", "iPhone", "Wispr Flow"]}
+    assert pipeline.process("I wonder how they will react to a linear model.", s) == \
+        "I wonder how they will react to a linear model."
+    # Terms whose spelling matters are still written as given.
+    assert pipeline.process("Ask about sherpa onnx on my iphone and wispr flow.", s) == \
+        "Ask about sherpa-onnx on my iPhone and Wispr Flow."

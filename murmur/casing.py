@@ -66,11 +66,18 @@ def continue_sentence(text: str, before: str | None, keep=()) -> str:
     return word.lower() + text[m.end(1):]
 
 
-_I = re.compile(r"(?<![\w'.\-/@])i(?='(?:m|ll|ve|d)(?![\w'])|[ \t,;!?]|$)")
+# As the phone's capitalizeI (Cleanup.kt): before a space, most punctuation, or a full stop that
+# isn't "i.e."; not after a letter, - / or @ (Wi-Fi, a/i, e-i).
+_I = re.compile(r"(?<![\w'.\-/@])i(?='(?:m|ll|ve|d)(?![\w'])|[\s,;:?!)\"]|\.(?!\w)|$)")
 _FOR = re.compile(r"\bfor\s+$", re.IGNORECASE)
 
 
 def capital_i(text: str) -> str:
     if "i" not in text:
         return text
-    return _I.sub(lambda m: m.group(0) if _FOR.search(text, 0, m.start()) else "I", text)
+    def swap(m: re.Match) -> str:
+        if _FOR.search(text, 0, m.start()) or text[m.start() - 1:m.end() + 1] == "(i)":  # code, a list's (i)
+            return m.group(0)
+        return "I"
+
+    return _I.sub(swap, text)

@@ -14,6 +14,8 @@ from murmur import commands
     ("New paragraph", "\n\n"),
     ("Thanks. New line. New line. Rohit", "Thanks.\n\nRohit"),
     ("See you soon new line", "See you soon\n"),
+    ("Best regards new line Rohit", "Best regards\nRohit"),
+    ("Hello. Newline, how are you?", "Hello.\nHow are you?"),
 ])
 def test_commands(heard, typed):
     assert commands.apply(heard) == typed
@@ -27,6 +29,13 @@ def test_commands(heard, typed):
     "New lines everywhere.",
     "The renewline project.",
     "Nothing to do here.",
+    # Nouns the model writes like the command.
+    "There is an extra new line at the end.",
+    "Add a trailing new line to the file.",
+    "Strip the blank new line.",
+    "Use backslash n for newline.",
+    "Count the new line characters.",
+    "Put the new line between them.",
 ])
 def test_left_alone(text):
     assert commands.apply(text) == text

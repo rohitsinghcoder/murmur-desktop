@@ -380,3 +380,69 @@ def test_an_unloaded_model_loads_again_when_needed(monkeypatch):
     assert not d.loaded
     assert d.transcribe(np.zeros(10, np.float32)) == "model heard 10"
     assert loads == [1] and d.loaded
+
+
+# Cuts: each piece keeps whole words, by when each began, with the punctuation after them.
+
+def cut_session(tokens, total_s):
+    """A Session over `total_s` of audio whose decode hears `tokens` (absolute times)."""
+    def decode(audio):
+        offset = total_s - len(audio) / SR
+        return [(tok, t - offset) for tok, t in tokens if t >= offset]
+    ex = ThreadPoolExecutor(max_workers=1)
+    s = Session(decode, ex)
+    s.frames, s.samples = [quiet(total_s)], int(total_s * SR)
+    return s, ex
+
+
+def pieces_at(tokens, total_s, cut_s):
+    s, ex = cut_session(tokens, total_s)
+    first = s._transcribe(int(cut_s * SR)).result()
+    s.done_until = int(cut_s * SR)
+    rest = s._transcribe(float("inf")).result()
+    ex.shutdown()
+    return first, rest
+
+
+def test_a_mark_heard_after_the_cut_stays_with_its_word():
+    tokens = [(" Any", 3.0), (" memory", 4.8), ("?", 5.2), (" Also", 5.5), (" this", 5.8), (".", 6.0)]
+    first, rest = pieces_at(tokens, 7.0, 5.1)
+    assert (first, rest) == (" Any memory?", " Also this.")
+
+
+def test_a_word_split_by_the_cut_goes_in_one_piece_only():
+    tokens = [(" this", 4.5), (" spr", 4.9), ("int", 5.15), (".", 5.3), (" Next", 5.6)]
+    first, rest = pieces_at(tokens, 7.0, 5.1)
+    assert dictation.join([first, rest]) == " this sprint. Next"
+
+
+@pytest.mark.parametrize("pieces, text", [
+    ([" the whole file.", " every time"], " the whole file. Every time"),  # a new sentence: capital
+    ([" he said,", " That works."], " he said, that works."),  # carried on: no capital
+    ([" he said,", " Rohit agreed."], " he said, Rohit agreed."),  # a name keeps it
+    ([" he said,", " I agree."], " he said, I agree."),
+    ([" it said", " NASA."], " it said NASA."),
+])
+def test_the_first_word_after_a_cut_agrees_with_the_punctuation_before_it(pieces, text):
+    assert dictation.join(pieces) == text
+
+
+def tone(secs, db):
+    """A steady tone this loud (RMS dB)."""
+    t = np.arange(int(secs * SR)) / SR
+    return (10 ** (db / 20) * np.sqrt(2) * np.sin(2 * np.pi * 220 * t)).astype(np.float32)
+
+
+def test_a_softly_spoken_last_word_isnt_taken_for_the_pause():
+    """Speech trailing off into a quieter last word, in a room with a fan: the word stays speech
+    (so the background result from before it isn't used at the stop, which lost "think" from
+    "let me know what you think")."""
+    noise_db = dictation.VOICE_DB + 2  # speech must beat this room by NOISE_MARGIN_DB: -33 dB
+    soft_db = noise_db + dictation.NOISE_MARGIN_DB - 3  # under that, within HOLD_DB of it
+    audio = np.concatenate([quiet(1), tone(1.5, -23), tone(0.5, soft_db), quiet(0.5)])
+    audio = audio + room(len(audio) / SR, noise_db)
+    with ThreadPoolExecutor(max_workers=1) as ex:
+        s = Session(lambda a: [], ex)
+        for i in range(0, len(audio), FRAME):
+            s.add(audio[i:i + FRAME])
+    assert s.last_voice / SR >= 2.5 + 0.4  # into the soft word, not stopping at 2.5 s
