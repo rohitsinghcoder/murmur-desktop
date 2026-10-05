@@ -17,7 +17,7 @@ _PLAIN_NAME = re.compile(r"[A-Z][a-z]+")
 
 def process(text: str, settings: dict) -> str:
     if settings.get("remove_fillers", True):
-        # Fillers first: "it, um, it was" is a stutter once the "um" is out.
+        # Fillers first: "we, uh, we should" is a stutter once the "uh" is out.
         text = repeats.remove(cleanup.remove_fillers(text))
     if settings.get("digits", True):
         text = numbers.format(text)

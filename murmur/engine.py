@@ -2,7 +2,7 @@
 
 Unlike the Android app's streaming model, Parakeet hears a whole utterance at once, which gives
 clearly better punctuation and no stray capitals where a streaming model split at a pause. The
-model is large (~630 MB), so it is loaded once and kept in memory.
+model is large (~660 MB on disk, ~670 MB loaded), so it is loaded once and kept in memory.
 
 It decodes with beam search rather than greedily, which hotwords need (vocabulary.py); a second
 recognizer for greedy decoding would load the model twice. Beam search is about 14% slower and

@@ -1,0 +1,10 @@
+# Lint for bugs, not style: pyflakes (F), syntax errors (E9) and bugbear (B).
+line-length = 120
+extend-exclude = ["build", "build-venv", "dist", "models"]
+
+[lint]
+select = ["F", "E9", "B"]
+ignore = ["B905"]  # zip() without strict=: lengths are known to match where it's used
+
+[lint.per-file-ignores]
+"scripts/bench_stitch.py" = ["B023"]  # the closure runs inside the loop that binds it
