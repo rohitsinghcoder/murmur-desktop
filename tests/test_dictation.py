@@ -358,6 +358,11 @@ def test_cut_pause_shortens_as_the_open_stretch_grows():
     ([" It is done.", ". Next one."], " It is done. Next one."),
     ([" Hello,", " world."], " Hello, world."),
     ([" Wait", ", what?"], " Wait, what?"),  # a comma only after the cut is kept
+    # Different marks either side: the later piece's, which decided the capital after it...
+    ([" observed Phebe,", ". Turning away."], " observed Phebe. Turning away."),
+    ([" It is done.", ", and then some."], " It is done, and then some."),
+    # ...but a question isn't turned into a statement.
+    ([" Is it done?", ". Yes."], " Is it done? Yes."),
 ])
 def test_pieces_join_without_doubled_punctuation(pieces, text):
     assert dictation.join(pieces) == text

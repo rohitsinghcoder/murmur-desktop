@@ -161,6 +161,8 @@ class Session:
             elif open_samples >= MAX_OPEN_S * SR:
                 self.cut_at = self.samples  # no pause for a long time: cut anyway
         if self.cut_at is not None and self.samples >= self.cut_at + LOOKAHEAD_S * SR:
+            if self.guess:
+                self.guess[1].cancel()  # outdated by the piece; skipped if it hasn't started
             self.pieces.append(self._transcribe(self.cut_at))
             self.done_until, self.cut_at, self.guess = self.cut_at, None, None
         elif (spoke and self.quiet >= SPECULATE_AFTER_S * SR
@@ -188,12 +190,17 @@ def cut_pause(open_s: float) -> float:
 
 def join(pieces: list[str]) -> str:
     """Pieces' text in order. A comma or full stop right at a cut can be heard on both sides of
-    it ("observed Phebe,, turning"), so a piece doesn't repeat the one its predecessor ended on."""
+    it ("observed Phebe,, turning"), so one mark is kept there. When the two sides heard different
+    marks (",." or ".,"), the later piece's: it agrees with the capital (or not) after it. Except
+    that a question or exclamation mark outranks a full stop: both end the sentence."""
     out = ""
     for piece in pieces:
-        head = piece.lstrip()
-        if out and head[:1] in PUNCTUATION and out.rstrip()[-1:] == head[:1]:
-            piece = head[1:]
+        head, tail = piece.lstrip(), out.rstrip()
+        if tail and head and head[0] in PUNCTUATION and tail[-1] in PUNCTUATION:
+            if tail[-1] == head[0] or (tail[-1] in "?!" and head[0] == "."):
+                piece = head[1:]
+            else:
+                out, piece = tail[:-1], head
         out += piece
     return out
 

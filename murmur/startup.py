@@ -9,7 +9,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 ICON = ROOT / "assets" / "murmur.ico"
-DESCRIPTION = "Murmur: private voice typing. Hold Right Ctrl to dictate."
+DESCRIPTION = "Murmur: private voice typing."  # (the shortcut is a setting)
 
 
 def _startup_folder() -> Path:

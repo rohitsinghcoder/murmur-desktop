@@ -157,18 +157,18 @@ class App(QObject):
             rec = engine.load()
             # Warm-up, so the first real dictation isn't slower.
             engine.transcribe(rec, np.zeros(engine.SAMPLE_RATE, dtype=np.float32))
+            log.info("Speech model loaded in %.1f s", time.perf_counter() - t0)
+            self.dictation = dictation.Dictation(
+                rec, on_levels=self.levels.emit, on_done=self.done.emit, on_error=self.error.emit,
+                on_silent=self.silent.emit, on_auto_stop=self.auto_stopped.emit,
+                tidy=lambda text: pipeline.process(text, self.settings),
+                device=mics.find(self.settings["microphone"]),
+                vocab=vocabulary.Vocabulary(vocabulary.terms(self.settings)),
+            )
         except Exception as e:
             log.exception("Couldn't load the speech model")
             self.load_failed.emit(str(e))
             return
-        log.info("Speech model loaded in %.1f s", time.perf_counter() - t0)
-        self.dictation = dictation.Dictation(
-            rec, on_levels=self.levels.emit, on_done=self.done.emit, on_error=self.error.emit,
-            on_silent=self.silent.emit, on_auto_stop=self.auto_stopped.emit,
-            tidy=lambda text: pipeline.process(text, self.settings),
-            device=mics.find(self.settings["microphone"]),
-            vocab=vocabulary.Vocabulary(vocabulary.terms(self.settings)),
-        )
         self.loaded.emit(time.perf_counter() - t0)
 
     def _hint(self) -> str:

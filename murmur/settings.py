@@ -1,11 +1,20 @@
-"""User settings in %USERPROFILE%\\.murmur\\settings.json."""
+"""User settings in %USERPROFILE%\\.murmur\\settings.json.
+
+Saved crash-safe: written to a temporary file and flushed to disk, then swapped in, with the
+version before kept as settings.json.bak. A file that can't be read (cut short by a power cut,
+hand-edited) is moved aside rather than overwritten, and the backup used instead: the user's
+words, snippets and shortcut are worth more than a clean start.
+"""
 import copy
 import json
+import logging
+import os
 
 from . import history
 from .history import DIR
 
 FILE = DIR / "settings.json"
+log = logging.getLogger(__name__)
 DEFAULTS = {
     "hotkey": ["rctrl"],
     "theme": "system",  # system, light or dark
@@ -29,17 +38,23 @@ DEFAULTS = {
     "snippets": [],  # [trigger, text] pairs (murmur/replace.py)
     "onboarded": False,  # the first-run checklist on Home was dismissed
 }
+MAX_ITEMS = 1000  # in each list
+
+
+def _term(s) -> bool:
+    return isinstance(s, str) and 0 < len(s.strip()) <= 100
+
+
+def _pair(p) -> bool:
+    return isinstance(p, list) and len(p) == 2 and all(isinstance(s, str) and 0 < len(s.strip()) <= 5000 for s in p)
 
 
 def _pairs(v) -> bool:
-    return isinstance(v, list) and len(v) <= 1000 and all(
-        isinstance(p, list) and len(p) == 2 and all(isinstance(s, str) and 0 < len(s.strip()) <= 5000 for s in p)
-        for p in v)
+    return isinstance(v, list) and len(v) <= MAX_ITEMS and all(_pair(p) for p in v)
 
 
 def _terms(v) -> bool:
-    return isinstance(v, list) and len(v) <= 1000 and all(
-        isinstance(s, str) and 0 < len(s.strip()) <= 100 for s in v)
+    return isinstance(v, list) and len(v) <= MAX_ITEMS and all(_term(s) for s in v)
 
 
 # Settings the window may change with Bridge.setOption, and what each must look like.
@@ -67,31 +82,80 @@ def _learned(v) -> bool:
 
 
 def _strings(v) -> bool:
-    return isinstance(v, list) and len(v) <= 1000 and all(isinstance(s, str) for s in v)
+    return isinstance(v, list) and len(v) <= MAX_ITEMS and all(isinstance(s, str) for s in v)
 
 
-# Settings only Murmur itself changes, checked when read from the file.
-INTERNAL = {"learned": _learned, "learned_words": _strings}
+def _hotkey(v) -> bool:
+    from . import hotkey  # its Windows hooks aren't needed just to check names
+    return hotkey.valid(v)
+
+
+# Settings only Murmur itself changes (or changes by its own calls), checked when read from the file.
+INTERNAL = {
+    "learned": _learned,
+    "learned_words": _strings,
+    "hotkey": _hotkey,
+    "theme": lambda v: v in ("system", "light", "dark"),
+}
+# Lists read from the file keep their good items: one bad entry doesn't lose the rest.
+_ITEMS = {"vocabulary": _term, "dictionary": _pair, "snippets": _pair, "learned_words": lambda s: isinstance(s, str)}
 
 
 def valid(key: str, value) -> bool:
     return key in OPTIONS and OPTIONS[key](value)
 
 
-def load() -> dict:
+def _backup():
+    return FILE.with_name(FILE.name + ".bak")
+
+
+def _read(path) -> dict | None:
+    """The settings in a file, or None if it's missing or isn't a settings file."""
     try:
-        data = json.loads(FILE.read_text(encoding="utf-8"))
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None
     except (OSError, ValueError):
-        data = {}
+        data = None
+    if isinstance(data, dict):
+        return data
+    log.warning("%s couldn't be read; set aside", path.name)
+    try:
+        path.replace(path.with_name(path.name + ".broken"))  # kept, in case someone wants it
+    except OSError:
+        pass
+    return None
+
+
+def load() -> dict:
+    data = _read(FILE)
+    if data is None:
+        data = _read(_backup()) or {}
+        if data:
+            log.warning("Settings restored from the backup")
     # Someone who dictated before the checklist existed doesn't need it.
     data.setdefault("onboarded", history.FILE.exists())
     checks = {**OPTIONS, **INTERNAL}
-    return {**copy.deepcopy(DEFAULTS),
-            **{k: v for k, v in data.items() if k in DEFAULTS and (k not in checks or checks[k](v))}}
+    out = copy.deepcopy(DEFAULTS)
+    for key, value in data.items():
+        if key not in DEFAULTS:
+            continue
+        if key in _ITEMS and isinstance(value, list):
+            value = [x for x in value if _ITEMS[key](x)][:MAX_ITEMS]
+        if key not in checks or checks[key](value):
+            out[key] = value
+        else:
+            log.warning("Ignored an invalid %s setting", key)
+    return out
 
 
 def save(settings: dict):
     DIR.mkdir(parents=True, exist_ok=True)
     tmp = FILE.with_suffix(".tmp")
-    tmp.write_text(json.dumps(settings, indent=2), encoding="utf-8")
+    with tmp.open("w", encoding="utf-8") as f:
+        f.write(json.dumps(settings, indent=2))
+        f.flush()
+        os.fsync(f.fileno())  # on disk before it replaces the old file: a power cut leaves one
+    if FILE.exists():
+        FILE.replace(_backup())
     tmp.replace(FILE)

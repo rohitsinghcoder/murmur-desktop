@@ -23,7 +23,10 @@ def main():
         print(f"\n{message}")
         done.set()
 
-    d = dictation.Dictation(rec, on_done=finished, on_error=error)
+    def silent():
+        error("The microphone recorded only silence: is it muted, or blocked in Windows' privacy settings?")
+
+    d = dictation.Dictation(rec, on_done=finished, on_error=error, on_silent=silent)
     while True:
         if input("Press Enter to speak (q to quit): ").strip().lower() == "q":
             return

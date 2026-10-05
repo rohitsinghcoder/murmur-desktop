@@ -139,8 +139,14 @@ def _open_clipboard() -> bool:
 
 
 def _global(data: bytes):
+    """Clipboard memory holding `data`, or None if Windows has none to give."""
     h = kernel32.GlobalAlloc(GMEM_MOVEABLE, len(data))
+    if not h:
+        return None
     ptr = kernel32.GlobalLock(h)
+    if not ptr:
+        kernel32.GlobalFree(h)
+        return None
     ctypes.memmove(ptr, data, len(data))
     kernel32.GlobalUnlock(h)
     return h
@@ -203,15 +209,20 @@ def _restore(saved) -> bool:
             if not data:
                 continue
             h = _global(data)
-            if not user32.SetClipboardData(fmt, h):
+            if h and not user32.SetClipboardData(fmt, h):
                 kernel32.GlobalFree(h)
-        for fmt in _EXCLUDE_FROM_HISTORY:
-            h = _global(b"\0\0\0\0")
-            if not user32.SetClipboardData(fmt, h):
-                kernel32.GlobalFree(h)
+        _exclude_from_history()
         return True
     finally:
         user32.CloseClipboard()
+
+
+def _exclude_from_history():
+    """Marks what's on the (open) clipboard as not for clipboard history or the cloud clipboard."""
+    for fmt in _EXCLUDE_FROM_HISTORY:
+        h = _global(b"\0\0\0\0")
+        if h and not user32.SetClipboardData(fmt, h):
+            kernel32.GlobalFree(h)
 
 
 def _write_clipboard(text: str | None, temporary=True) -> bool:
@@ -222,13 +233,13 @@ def _write_clipboard(text: str | None, temporary=True) -> bool:
         user32.EmptyClipboard()
         if text is not None:
             h = _global((text + "\0").encode("utf-16-le"))
+            if not h:
+                return False
             if not user32.SetClipboardData(CF_UNICODETEXT, h):
                 kernel32.GlobalFree(h)
                 return False
-        for fmt in _EXCLUDE_FROM_HISTORY if temporary else []:
-            h = _global(b"\0\0\0\0")
-            if not user32.SetClipboardData(fmt, h):
-                kernel32.GlobalFree(h)
+        if temporary:
+            _exclude_from_history()
         return True
     finally:
         user32.CloseClipboard()

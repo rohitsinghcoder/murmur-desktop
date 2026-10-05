@@ -6,6 +6,7 @@ other apps (like Notepad for "Open history") can't find them.
 import json
 import os
 import time
+from datetime import date, timedelta
 from pathlib import Path
 
 DIR = Path.home() / ".murmur"
@@ -122,15 +123,15 @@ def stats(entries: list[dict]) -> dict:
     entries = [e for e in entries if e.get("app") != TRY_IT]
     words = sum(len(e.get("text", "").split()) for e in entries)
     minutes = sum(e.get("audioMs", 0) for e in entries) / 60000
-    days = {time.localtime(e["time"] / 1000)[:3] for e in entries if "time" in e}
+    days = {date.fromtimestamp(e["time"] / 1000) for e in entries if "time" in e}
     streak = 0
-    day = time.time()
+    day = date.today()
     # A streak still counts if today's first dictation hasn't happened yet.
-    if time.localtime(day)[:3] not in days:
-        day -= 86400
-    while time.localtime(day)[:3] in days:
+    if day not in days:
+        day -= timedelta(days=1)
+    while day in days:  # by calendar day: a day with a clock change isn't 24 hours
         streak += 1
-        day -= 86400
+        day -= timedelta(days=1)
     # Time saved: typing the same words at TYPING_WPM, less the time spent speaking them.
     spoke = minutes > 0.1
     typing = words / TYPING_WPM

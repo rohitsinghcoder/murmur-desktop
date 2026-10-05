@@ -29,7 +29,7 @@ LINKS = {
     "releases": f"{REPO}/releases",
     "android": "https://github.com/rohitsinghcoder/Murmur",
 }
-DEFAULT_HOTKEY = ["rctrl"]
+DEFAULT_HOTKEY = settings.DEFAULTS["hotkey"]
 # A dictation's history update waits until the bar's check mark has played (pill.TICK_MS):
 # reading a long history back takes the UI thread a while.
 HISTORY_DELAY_MS = 900

@@ -21,7 +21,8 @@ _SENTENCE_END = re.compile(r"(?:^|[.!?]\s+|\n\s*)$")
 
 
 def _key(phrase: str) -> str:
-    return _SEPARATOR.sub(" ", phrase.strip().lower())
+    # Stripped after the hyphens become spaces: "pre-" must key as "pre", the word it matches.
+    return _SEPARATOR.sub(" ", phrase.lower()).strip()
 
 
 def _table(pairs) -> dict[str, str]:

@@ -185,6 +185,22 @@ def test_from_pressed_and_describe(pressed, names, label):
     assert hotkey.problem(names) is None
 
 
-@pytest.mark.parametrize("names", [["vk_41"], ["vk_20"], ["shift", "vk_41"], ["vk_1b"], ["ctrl", "vk_1b"]])
-def test_problem_rejects_typing_keys(names):
+@pytest.mark.parametrize("names", [["vk_41"], ["vk_20"], ["shift", "vk_41"], ["vk_1b"], ["ctrl", "vk_1b"],
+                                   # common shortcuts: Copy, a browser tab, Windows' lock, Alt+Tab
+                                   ["ctrl", "vk_43"], ["ctrl", "vk_31"], ["win", "vk_4c"], ["alt", "vk_09"]])
+def test_problem_rejects_typing_keys_and_common_shortcuts(names):
     assert hotkey.problem(names)
+
+
+@pytest.mark.parametrize("names", [["ctrl", "shift", "vk_43"], ["ctrl", "alt", "vk_4d"], ["alt", "vk_78"]])
+def test_less_common_combos_are_fine(names):
+    assert hotkey.problem(names) is None
+
+
+@pytest.mark.parametrize("names, ok", [
+    (["rctrl"], True), (["ctrl", "win"], True), (["vk_78"], True), (["ctrl", "shift", "vk_20"], True),
+    ("rctrl", False), ([], False), (["f9"], False), (["mouse4"], False), (["vk_zz"], False), ([1], False),
+    (["rctrl", "rctrl"], False), (["vk_41"], False),
+])
+def test_hotkeys_read_from_settings_are_checked(names, ok):
+    assert hotkey.valid(names) is ok

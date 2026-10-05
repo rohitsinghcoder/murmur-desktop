@@ -9,6 +9,7 @@ A hotkey is a list of key names: a single key ("rctrl", "vk_78" for F9) or a com
 ("ctrl", "shift", "vk_20" for Ctrl+Shift+Space). Modifiers in a combo match either side.
 """
 import ctypes
+import re
 import threading
 import time
 from ctypes import wintypes
@@ -114,7 +115,28 @@ def problem(hotkey: list[str]) -> str | None:
         return "That key is used for typing. Pick one like Right Ctrl or F9, or add Ctrl, Alt, Shift or Win."
     if mods == ["shift"] and others:
         return "Shift + a key is used for typing. Add Ctrl, Alt or Win."
+    # The key of a combo is taken from every app while the combo is held: not a common shortcut.
+    letter_or_digit = len(others) == 1 and (0x30 <= others[0] <= 0x39 or 0x41 <= others[0] <= 0x5A)
+    if mods == ["ctrl"] and letter_or_digit:
+        return "Ctrl + a letter or number is a shortcut in most apps (Copy, Paste…). Add Shift, Alt or Win."
+    if mods == ["win"] and letter_or_digit:
+        return "Win + a letter or number is a Windows shortcut. Add Ctrl or Alt."
+    if mods == ["alt"] and others and others[0] in (0x09, 0x20, 0x73):  # Tab, Space, F4
+        return "Windows uses that one. Pick another key."
     return None
+
+
+def valid(hotkey) -> bool:
+    """Whether `hotkey` (as read from the settings file) is key names Murmur can use."""
+    if not isinstance(hotkey, list) or not 1 <= len(hotkey) <= 4:
+        return False
+    for name in hotkey:
+        if not isinstance(name, str):
+            return False
+        if name not in SIDED and name not in GENERIC and not (
+                re.fullmatch(r"vk_[0-9a-f]{2}", name) and 0 < _vk_of(name) < 0xFF):
+            return False
+    return len(set(hotkey)) == len(hotkey) and problem(hotkey) is None
 
 
 class KBDLLHOOKSTRUCT(ctypes.Structure):

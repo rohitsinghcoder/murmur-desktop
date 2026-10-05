@@ -20,9 +20,9 @@ def test_defaults_on_first_run(folder):
 
 def test_existing_users_skip_the_checklist(folder):
     history.FILE.write_text("{}\n", encoding="utf-8")
-    settings.FILE.write_text(json.dumps({"hotkey": ["f9"]}), encoding="utf-8")
+    settings.FILE.write_text(json.dumps({"hotkey": ["vk_78"]}), encoding="utf-8")
     s = settings.load()
-    assert s["onboarded"] is True and s["hotkey"] == ["f9"]
+    assert s["onboarded"] is True and s["hotkey"] == ["vk_78"]
 
 
 def test_bad_values_are_dropped(folder):

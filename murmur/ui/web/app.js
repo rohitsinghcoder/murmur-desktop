@@ -39,7 +39,7 @@ const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 // A phrase as Murmur matches it: any case, spaces or hyphens between words (replace._key).
-const phraseKey = (s) => s.trim().toLowerCase().replace(/[\s-]+/g, " ");
+const phraseKey = (s) => s.toLowerCase().replace(/[\s-]+/g, " ").trim();
 const tidy = (s) => s.trim().replace(/\s+/g, " ");
 const byText = (a, b) => a.localeCompare(b, undefined, { sensitivity: "base" });
 const sameList = (a, b) => JSON.stringify(a) === JSON.stringify(b);

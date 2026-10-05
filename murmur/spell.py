@@ -4,7 +4,6 @@ ordinary word swaps ("Tuesday" -> "Thursday"). No data shipped, nothing leaves t
 
 Note: ISpellChecker.Check also consults the user's own added words (%AppData%\\Microsoft\\Spelling).
 """
-import ctypes
 from ctypes import HRESULT, POINTER, c_void_p, c_ulong, c_int
 from ctypes.wintypes import BOOL, LPCWSTR, LPWSTR
 

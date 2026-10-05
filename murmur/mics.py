@@ -6,6 +6,7 @@ Devices are listed from Windows' default audio system (MME, as dictation uses), 
 names at 31 characters; the full name is taken from another audio system that lists the same
 device ("Microphone Array (Realtek(R) Au" -> "... Audio)").
 """
+import logging
 from typing import Callable
 
 import sounddevice as sd
@@ -15,6 +16,7 @@ from . import dictation
 # Windows' stand-ins for "whatever the default is", not real devices.
 _ALIASES = ("Microsoft Sound Mapper", "Primary Sound Capture Driver")
 _MME_NAME_LENGTH = 31
+log = logging.getLogger(__name__)
 
 
 def inputs() -> list[dict]:
@@ -86,12 +88,16 @@ class Monitor:
             )
             self.stream.start()
         except Exception:
-            self.stream = None
+            log.warning("Couldn't open the microphone for the level meter", exc_info=True)
+            self.stop()
             return False
         return True
 
     def stop(self):
         if self.stream is not None:
             stream, self.stream = self.stream, None
-            stream.stop()
-            stream.close()
+            try:  # it may have gone with its device
+                stream.stop()
+                stream.close()
+            except Exception:
+                log.warning("Couldn't close the level meter's microphone", exc_info=True)
