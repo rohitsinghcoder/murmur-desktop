@@ -157,10 +157,8 @@ harmless). The self-test checks UI Automation loads.
 - `sounds.py` and `startup.py` find `assets/` as `Path(__file__).parent.parent / "assets"`, which
   frozen is `_internal\assets`; the spec bundles it there, so no code change was needed.
 - `startup.py` (the "Start with Windows" setting) makes a shortcut to `sys.executable` (frozen:
-  `Murmur.exe`, as there's no `pythonw.exe` beside it) with arguments `-m murmur --background`.
-  That works (the launcher ignores `-m murmur`), but a tidier shortcut would pass only
-  `--background` when `sys.frozen`, and use `{app}` rather than `_internal` as its working folder.
-  A two-line change in `startup.py`, left to whoever owns it.
+  `Murmur.exe`, as there's no `pythonw.exe` beside it) with only `--background`, working in
+  `{app}`. It's made through Windows' shell link COM object (comtypes), not PowerShell.
 - Qt Multimedia (for the sounds) brings FFmpeg (~19 MB). Qt falls back to its Windows Media
   backend without it, which should play WAVs fine, so it could be trimmed (untested; not done).
 

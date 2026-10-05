@@ -1,0 +1,3 @@
+# For working on Murmur: what it runs on, plus the tests.
+-r requirements.txt
+pytest==9.1.1

@@ -234,9 +234,11 @@ def _write_clipboard(text: str | None, temporary=True) -> bool:
         user32.CloseClipboard()
 
 
-def copy(text: str) -> bool:
-    """Puts text on the clipboard to stay, like the user copied it."""
-    return _write_clipboard(text, temporary=False)
+def copy(text: str, history=True) -> bool:
+    """Puts text on the clipboard to stay, like the user copied it. With history=False it's kept
+    out of clipboard history (Win+V, and the cloud clipboard): a dictation left there for the
+    user to paste, rather than something they asked to copy."""
+    return _write_clipboard(text, temporary=not history)
 
 
 def _wait_readable(timeout=0.5) -> bool:
@@ -278,7 +280,7 @@ def paste(text: str, space_before=False) -> str:
     runs as administrator: Windows drops our keystrokes there, so the text is left on the
     clipboard for the user to paste instead."""
     if foreground_elevated():
-        copy(text)
+        copy(text, history=False)
         return "copy"
     if space_before:
         text = " " + text

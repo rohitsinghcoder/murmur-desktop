@@ -296,6 +296,21 @@ def dictate(d, results, fake, audio=None):
     assert d.ended.wait(5)
 
 
+def test_what_was_said_is_never_logged(mic, monkeypatch, caplog):
+    canary = "Zanzibarquokka"
+    monkeypatch.setattr(dictation.engine, "tokens",
+                        lambda rec, audio, vocab=None: [(f" {canary}", t) for _, t in fake_decode(audio)])
+    d, results, play = mic
+    caplog.set_level("DEBUG")
+    fake = play(np.concatenate([speech(6), quiet(0.5), speech(3)]))  # in pieces, which log too
+    d.listen()
+    assert fake.played.wait(5)
+    d.finish()
+    assert d.ended.wait(5)
+    assert canary in results["done"][0]
+    assert caplog.records and canary.lower() not in caplog.text.lower()
+
+
 def test_back_to_back_dictations_reuse_the_open_mic_and_ignore_audio_between(mic):
     d, results, play = mic
     fake = play(speech(1))

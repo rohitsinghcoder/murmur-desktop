@@ -231,6 +231,17 @@ class Bridge(QObject):
         self.hotkeyRecorded.emit(json.dumps({"ok": True, "hotkeyText": hk.describe(names)}))
 
 
+class _Page(QWebEnginePage):
+    """The page `murmur` (the Bridge) is exposed to: it only ever shows Murmur's own page. Links
+    open in the browser by name (Bridge.openLink), never in here."""
+
+    def acceptNavigationRequest(self, url, nav_type, is_main_frame) -> bool:
+        return url.isLocalFile() and Path(url.toLocalFile()).resolve() == WEB / "index.html"
+
+    def createWindow(self, window_type):
+        return None
+
+
 class MainWindow(QWidget):
     def __init__(self, app):
         super().__init__()
@@ -246,7 +257,7 @@ class MainWindow(QWidget):
         # Off the record: no cache or cookies written to disk. Created after the view, so the
         # page (owned by the view) is destroyed before its profile.
         self.profile = QWebEngineProfile(self)
-        page = QWebEnginePage(self.profile, self.view)
+        page = _Page(self.profile, self.view)
         self.view.setPage(page)
         self.view.setContextMenuPolicy(Qt.NoContextMenu)
         self.bridge = Bridge(app)

@@ -7,7 +7,11 @@ import re
 import urllib.request
 from pathlib import Path
 
-BASE = "https://raw.githubusercontent.com/phosphor-icons/core/HEAD/assets/regular/{}.svg"
+# A release, not the latest commit: the icons end up in the page's HTML.
+TAG = "v2.0.8"
+BASE = f"https://raw.githubusercontent.com/phosphor-icons/core/{TAG}/assets/regular/{{}}.svg"
+# What an icon may be made of: plain shapes with plain attributes (no scripts, links or styles).
+SAFE = re.compile(r'(?:\s*<(?:path|rect|circle|ellipse|line|polyline|polygon)(?:\s+[a-z-]+="[^"<>]*")*\s*/>)+\s*')
 # Our name -> Phosphor name.
 ICONS = {
     "home": "house", "settings": "sliders-horizontal", "info": "info", "copy": "copy",
@@ -25,6 +29,8 @@ icons = {}
 for name, phosphor in ICONS.items():
     svg = urllib.request.urlopen(BASE.format(phosphor), timeout=30).read().decode()
     inner = re.search(r"<svg[^>]*>(.*)</svg>", svg, re.S).group(1).strip()
+    if not SAFE.fullmatch(inner) or re.search(r'\son[a-z]+=|href=', inner):
+        raise SystemExit(f"Unexpected markup in the {phosphor} icon; not writing icons.js")
     icons[name] = inner
 OUT.write_text(
     "// Phosphor Icons, regular weight (https://phosphoricons.com, MIT licence).\n"

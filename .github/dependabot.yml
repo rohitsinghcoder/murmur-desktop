@@ -1,0 +1,16 @@
+# Weekly pull requests for outdated packages and actions. The pins in requirements.txt are
+# exact, so without these they'd go stale quietly (the window's Chromium comes with PySide6).
+version: 2
+updates:
+  - package-ecosystem: pip
+    directories: ["/", "/installer"]
+    schedule:
+      interval: weekly
+    groups:
+      # Essentials and Addons must stay on the same version.
+      pyside6:
+        patterns: ["PySide6*"]
+  - package-ecosystem: github-actions
+    directory: "/"
+    schedule:
+      interval: weekly

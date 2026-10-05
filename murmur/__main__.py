@@ -505,7 +505,7 @@ class App(QObject):
             return
         # Back to the app the user was in before the tray menu, then paste once it has focus.
         if not self.last_window.activate():
-            if inserter.copy(text):
+            if inserter.copy(text, history=False):
                 self.pill.show_message("Couldn't get back to the app. Copied instead.", ms=3000)
             return
         QTimer.singleShot(150, lambda: log.info("Pasted the last dictation again by %s",
@@ -577,24 +577,25 @@ def main():
     style.load_fonts()
     qt.setFont(QFont("Geist", 10))
 
-    # One Murmur at a time: two keyboard hooks would both dictate. A second launch (Start menu,
-    # setup.bat) just brings the running one's window to the front.
-    probe = QLocalSocket()
-    probe.connectToServer(INSTANCE)
-    if probe.waitForConnected(500):
-        probe.write(b"show")
-        probe.waitForBytesWritten(500)
-        return
+    # One Murmur at a time: two keyboard hooks would both dictate. The mutex decides, being per
+    # Windows session (the pipe's name isn't: another user could hold it). A second launch
+    # (Start menu, setup.bat) just brings the running one's window to the front.
     kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
     kernel32.CreateMutexW.restype = ctypes.c_void_p
     mutex = kernel32.CreateMutexW(None, False, "Local\\MurmurDictation")  # noqa: F841 (held until exit)
-    if ctypes.get_last_error() == 183:  # ERROR_ALREADY_EXISTS: another copy is still starting
+    if ctypes.get_last_error() == 183:  # ERROR_ALREADY_EXISTS: running, or still starting
+        probe = QLocalSocket()
+        probe.connectToServer(INSTANCE)
+        if probe.waitForConnected(500):
+            probe.write(b"show")
+            probe.waitForBytesWritten(500)
         return
 
     logfile.setup()
     log.info("Murmur starting (Python %s)", sys.version.split()[0])
     app = App(qt)
     server = QLocalServer()
+    server.setSocketOptions(QLocalServer.UserAccessOption)
     QLocalServer.removeServer(INSTANCE)
     server.listen(INSTANCE)
     server.newConnection.connect(lambda: (server.nextPendingConnection(), app.show_window()))

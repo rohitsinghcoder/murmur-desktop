@@ -80,7 +80,7 @@ again), then run `setup.bat` again.
 git clone https://github.com/rohitsinghcoder/murmur-desktop.git
 cd murmur-desktop
 python -m venv .venv
-.venv\Scripts\python -m pip install -r requirements.txt
+.venv\Scripts\python -m pip install -r requirements-dev.txt
 .venv\Scripts\python scripts\fetch_model.py
 .venv\Scripts\python -m murmur
 ```

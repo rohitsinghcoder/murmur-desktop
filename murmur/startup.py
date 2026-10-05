@@ -3,24 +3,13 @@
 """
 import ctypes
 import os
-import subprocess
 import sys
+from contextlib import contextmanager
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 ICON = ROOT / "assets" / "murmur.ico"
-
-# Made by WScript.Shell in PowerShell, like shortcuts.ps1; the paths come in environment variables
-# so no quoting can go wrong.
-_CREATE = """
-$link = (New-Object -ComObject WScript.Shell).CreateShortcut($env:MURMUR_LINK)
-$link.TargetPath = $env:MURMUR_PYTHON
-$link.Arguments = $env:MURMUR_ARGS
-$link.IconLocation = $env:MURMUR_ICON
-$link.WorkingDirectory = $env:MURMUR_ROOT
-$link.Description = "Murmur: private voice typing. Hold Right Ctrl to dictate."
-$link.Save()
-"""
+DESCRIPTION = "Murmur: private voice typing. Hold Right Ctrl to dictate."
 
 
 def _startup_folder() -> Path:
@@ -49,14 +38,48 @@ def enabled(link: Path = LINK) -> bool:
     return link.exists()
 
 
+@contextmanager
+def _shell_link():
+    """Windows' own shortcut object (IShellLinkW), on this thread. Made directly rather than by a
+    hidden PowerShell writing to the Startup folder, which antivirus rightly finds suspicious
+    and locked-down PCs block. comtypes is imported here, not at the top: the thread that first
+    imports it joins COM's multithreaded apartment, and that must be spacing.CaretReader's."""
+    import comtypes
+    from comtypes.client import CreateObject
+    from comtypes.shelllink import IShellLinkW, ShellLink
+
+    comtypes.CoInitialize()
+    try:
+        link = CreateObject(ShellLink, interface=IShellLinkW)
+        try:
+            yield link
+        finally:
+            del link  # released before COM is left
+    finally:
+        comtypes.CoUninitialize()
+
+
 def enable(link: Path = LINK):
+    from comtypes.persist import IPersistFile
+
     exe = pythonw()
-    env = {**os.environ, "MURMUR_LINK": str(link), "MURMUR_PYTHON": str(exe),
-           "MURMUR_ARGS": "--background" if FROZEN else "-m murmur --background",
-           "MURMUR_ICON": str(exe if FROZEN else ICON), "MURMUR_ROOT": str(exe.parent if FROZEN else ROOT)}
-    subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
-                    "-Command", _CREATE], env=env, check=True, capture_output=True, timeout=30,
-                   creationflags=subprocess.CREATE_NO_WINDOW)
+    with _shell_link() as shortcut:
+        shortcut.SetPath(str(exe))
+        shortcut.SetArguments("--background" if FROZEN else "-m murmur --background")
+        shortcut.SetWorkingDirectory(str(exe.parent if FROZEN else ROOT))
+        shortcut.SetIconLocation(str(exe if FROZEN else ICON), 0)
+        shortcut.SetDescription(DESCRIPTION)
+        shortcut.QueryInterface(IPersistFile).Save(str(link), True)
+
+
+def read(link: Path = LINK) -> tuple[str, str]:
+    """A shortcut's target and arguments."""
+    from comtypes.persist import IPersistFile
+    from comtypes.shelllink import SLGP_RAWPATH
+
+    with _shell_link() as shortcut:
+        shortcut.QueryInterface(IPersistFile).Load(str(link), 0)
+        return shortcut.GetPath(SLGP_RAWPATH), shortcut.GetArguments()
 
 
 def disable(link: Path = LINK):

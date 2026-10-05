@@ -72,6 +72,9 @@ Type: filesandordirs; Name: "{app}\_internal"
 [UninstallDelete]
 ; The Startup shortcut, also when Murmur's own setting made it rather than this installer.
 Type: files; Name: "{userstartup}\Murmur.lnk"
+; What Qt and comtypes leave behind: an (empty) cache folder, and comtypes' fallback folder.
+Type: filesandordirs; Name: "{localappdata}\Murmur"
+Type: filesandordirs; Name: "{%TEMP}\comtypes_cache\Murmur-*"
 
 [Files]
 Source: "{#SourceDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
