@@ -102,3 +102,16 @@ def test_failed_or_missing_read_means_unknown():
     done = Future()
     done.set_result("e.")
     assert spacing.CaretReader.result(done, time.monotonic() - 10) == "e."  # already there: no wait
+
+
+@pytest.mark.parametrize("text, before, follows, typed", [
+    ("We should go.", "I think", False, ("we should go.", True)),  # carries on the sentence
+    ("We should go.", "Done.", False, ("We should go.", True)),  # a new one
+    ("We should go.", "", False, ("We should go.", False)),  # the start of a field
+    ("We should go.", None, True, ("We should go.", True)),  # unknown: right after the last one
+    ("Thanks,\nRohit", "Best,", False, ("Thanks,\nRohit", True)),  # a snippet, typed as written
+    ("Kubernetes is up.", "so", False, ("Kubernetes is up.", True)),  # the user's word keeps it
+])
+def test_fit(text, before, follows, typed):
+    snippets, terms = [["sign off", "Thanks,\nRohit"]], ["Kubernetes"]
+    assert spacing.fit(text, before, follows, snippets, terms) == typed

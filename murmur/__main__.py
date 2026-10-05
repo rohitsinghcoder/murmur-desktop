@@ -18,7 +18,7 @@ from PySide6.QtGui import QAction, QFont
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 
-from . import (casing, dictation, engine, fixes, history, hotkey, inserter, learn, logfile, pipeline,
+from . import (dictation, engine, fixes, history, hotkey, inserter, learn, logfile, pipeline,
                settings, sounds, spacing, vocabulary)
 from .pill import Pill
 from .ui import style
@@ -303,10 +303,8 @@ class App(QObject):
         without the capital if it carries on a sentence. Returns how, and the text as typed."""
         window = inserter.focus_window()
         before = self.caret.result(read, read_started)
-        if text not in {out for _, out in self.settings["snippets"]}:  # those are typed as written
-            text = casing.continue_sentence(text, before, keep=vocabulary.terms(self.settings))
         follows = self.last_insert.follows(window, self.keys.typed_at, time.monotonic())
-        space = spacing.needs_space(text, before, follows)
+        text, space = spacing.fit(text, before, follows, self.settings["snippets"], vocabulary.terms(self.settings))
         how = inserter.paste(text, space_before=space)
         if how == "copy":
             if not quiet:

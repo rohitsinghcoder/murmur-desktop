@@ -16,7 +16,7 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FutureTimeout
 from ctypes import wintypes
 
-from . import inserter
+from . import casing, inserter
 
 log = logging.getLogger(__name__)
 
@@ -56,6 +56,15 @@ def needs_space(text: str, before: str | None, follows_last=False) -> bool:
         prev = before[:-1]
         return bool(prev) and not prev.isspace() and prev not in OPENERS
     return True
+
+
+def fit(text: str, before: str | None, follows_last: bool, snippets=(), terms=()) -> tuple[str, bool]:
+    """A dictation made to fit where it goes: without its capital if it carries on a sentence
+    (casing.continue_sentence; not a snippet, which is typed as written, nor the user's own
+    words), and whether it needs a space in front (needs_space). Returns (text, space)."""
+    if text not in {out for _, out in snippets}:
+        text = casing.continue_sentence(text, before, keep=terms)
+    return text, needs_space(text, before, follows_last)
 
 
 class LastInsert:
