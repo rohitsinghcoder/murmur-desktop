@@ -1,3 +1,4 @@
+import ctypes
 import time
 
 import pytest
@@ -204,3 +205,73 @@ def test_less_common_combos_are_fine(names):
 ])
 def test_hotkeys_read_from_settings_are_checked(names, ok):
     assert hotkey.valid(names) is ok
+
+
+# Keys let go where the hook can't see (Win+L, Ctrl+Alt+Del, a UAC prompt): it never gets their
+# key-ups. `let_go` (conftest.py) is what Windows says is up meanwhile.
+
+CTRL_L2, ALT_L, SPACE_KEY, WIN = 0xA2, 0xA4, 0x20, 0x5B
+
+
+def stale(keys, let_go, *vks):
+    for vk in vks:
+        keys._on_key(vk, True)  # seen going down...
+        let_go.add(vk)  # ...but let go unseen
+
+
+def test_a_combo_isnt_completed_by_keys_let_go_unseen(keys, let_go):
+    keys.set_hotkey(["ctrl", "alt", "vk_20"])
+    stale(keys, let_go, CTRL_L2, ALT_L)  # Ctrl+Alt+Del
+    keys.events.clear()
+    assert keys._on_key(SPACE_KEY, True) is False  # typed, not swallowed
+    keys._on_key(SPACE_KEY, False)
+    assert keys.events == []
+
+
+def test_ctrl_win_isnt_started_by_ctrl_alone_after_win_l(keys, let_go):
+    keys.set_hotkey(["ctrl", "win"])
+    stale(keys, let_go, WIN)
+    keys.events.clear()
+    keys._on_key(CTRL_L2, True)
+    assert keys.events == []
+
+
+def test_recording_a_hotkey_forgets_keys_let_go_unseen(keys, let_go):
+    stale(keys, let_go, ALT_L)
+    got = []
+    keys.record(got.append)
+    keys._on_key(0x78, True)
+    keys._on_key(0x78, False)
+    assert got == [[0x78]]
+
+
+def test_a_hotkey_let_go_unseen_is_released_by_the_watch(keys, let_go):
+    keys._on_key(RCTRL, True)
+    wait(keys, 2)
+    keys._check_held()
+    assert keys.events == ["start"]  # still held
+    let_go.add(RCTRL)
+    keys._check_held()
+    assert keys.events == ["start", "finish"]
+    let_go.discard(RCTRL)
+    keys._on_key(RCTRL, True)  # and the next press starts afresh
+    assert keys.events == ["start", "finish", "start"]
+
+
+def test_the_watch_leaves_a_hotkey_it_cant_ask_about(keys, let_go):
+    keys.set_hotkey(["vk_78"])  # F9 alone is swallowed: Windows never sees it down
+    keys._on_key(0x78, True)
+    let_go.add(0x78)
+    keys._check_held()
+    assert keys.events == ["start"]
+
+
+def test_an_exception_in_the_hook_lets_the_key_through(keys, monkeypatch):
+    def boom(vk, down):
+        raise RuntimeError("bug")
+    monkeypatch.setattr(keys, "_on_key", boom)
+    passed = []
+    monkeypatch.setattr(hotkey.user32, "CallNextHookEx", lambda *a: passed.append(a) or 0)
+    kb = hotkey.KBDLLHOOKSTRUCT(vkCode=0x41)
+    assert keys._hook(0, hotkey.WM_KEYDOWN, ctypes.addressof(kb)) == 0
+    assert passed

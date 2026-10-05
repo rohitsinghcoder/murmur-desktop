@@ -7,8 +7,13 @@
 
 A hotkey is a list of key names: a single key ("rctrl", "vk_78" for F9) or a combo
 ("ctrl", "shift", "vk_20" for Ctrl+Shift+Space). Modifiers in a combo match either side.
+
+The hook never sees a key let go on the secure desktop (the lock screen, Ctrl+Alt+Del, a UAC
+prompt). So keys it thinks are down are checked with Windows before a combo counts, and while
+the hotkey is held, a timer on the hook's thread checks it still is.
 """
 import ctypes
+import logging
 import re
 import threading
 import time
@@ -23,6 +28,8 @@ kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
 WH_KEYBOARD_LL = 13
 WM_KEYDOWN, WM_KEYUP, WM_SYSKEYDOWN, WM_SYSKEYUP = 0x100, 0x101, 0x104, 0x105
 WM_QUIT = 0x12
+WM_TIMER = 0x113
+WM_REHOOK = 0x8000 + 1  # WM_APP + 1: unhook and hook again (HoldToTalk.rehook)
 LLKHF_INJECTED = 0x10
 VK_ESCAPE = 0x1B
 VK_RCONTROL = 0xA3
@@ -36,6 +43,9 @@ ALTGR_FAKE_CTRL_SCAN = 0x21D
 TAP_S = 0.3
 # Time allowed between the two taps of a double tap.
 DOUBLE_TAP_S = 0.35
+# While the hotkey is held, how often Windows is asked whether it still is.
+WATCH_MS = 250
+log = logging.getLogger(__name__)
 
 SIDED = {
     "lctrl": 0xA2, "rctrl": 0xA3, "lalt": 0xA4, "ralt": 0xA5,
@@ -157,11 +167,22 @@ user32.CallNextHookEx.argtypes = [wintypes.HHOOK, ctypes.c_int, wintypes.WPARAM,
 user32.CallNextHookEx.restype = LRESULT
 user32.UnhookWindowsHookEx.argtypes = [wintypes.HHOOK]
 user32.GetMessageW.argtypes = [ctypes.POINTER(wintypes.MSG), wintypes.HWND, wintypes.UINT, wintypes.UINT]
+user32.GetAsyncKeyState.argtypes = [ctypes.c_int]
+user32.GetAsyncKeyState.restype = ctypes.c_short
+user32.SetTimer.argtypes = [wintypes.HWND, ctypes.c_size_t, wintypes.UINT, ctypes.c_void_p]
+user32.SetTimer.restype = ctypes.c_size_t
+user32.KillTimer.argtypes = [wintypes.HWND, ctypes.c_size_t]
 user32.PostThreadMessageW.argtypes = [wintypes.DWORD, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
 kernel32.GetModuleHandleW.argtypes = [wintypes.LPCWSTR]
 kernel32.GetModuleHandleW.restype = wintypes.HMODULE
 
 IDLE, HOLDING, TAP_WAIT, LOCKING, LOCKED, UNLOCKING = range(6)
+
+
+def _held(vk: int) -> bool:
+    """Whether Windows has the key down. In the hook, right for every key but the one reported;
+    never for keys the hook swallowed (Windows never saw them go down)."""
+    return bool(user32.GetAsyncKeyState(vk) & 0x8000)
 
 
 class HoldToTalk:
@@ -189,6 +210,9 @@ class HoldToTalk:
         self._timer: threading.Timer | None = None
         self._lock = threading.RLock()
         self._thread_id = 0
+        self._hook_ident = None  # the hook thread's, for its timer
+        self._watch_timer = 0
+        self._failures = 0  # exceptions in the hook, logged now and then
         self._proc = HOOKPROC(self._hook)  # kept referenced so it isn't garbage collected
         self._recorder: Callable[[list[int] | None], None] | None = None
         self._recorded: list[int] = []
@@ -213,19 +237,30 @@ class HoldToTalk:
         with self._lock:
             self._recorder = on_recorded
             self._recorded = []
+            self._down = {vk for vk in self._down if _held(vk)}  # else it waits for them for ever
 
     def stop_recording(self):
         with self._lock:
             self._recorder = None
 
-    def start(self):
+    def start(self) -> bool:
+        """Starts listening. False if Windows wouldn't install the hook."""
         ready = threading.Event()
+        self._hooked = False
         threading.Thread(target=self._loop, args=(ready,), name="murmur-hotkey", daemon=True).start()
         ready.wait()
+        return self._hooked
 
     def stop(self):
         if self._thread_id:
             user32.PostThreadMessageW(self._thread_id, WM_QUIT, 0, 0)
+
+    def rehook(self):
+        """Installs the hook again. Windows silently drops a low-level hook that once took too
+        long to answer (LowLevelHooksTimeout, at most a second), which Python can do while
+        another thread holds the GIL: creating the window's web view does, for about a second."""
+        if self._thread_id:
+            user32.PostThreadMessageW(self._thread_id, WM_REHOOK, 0, 0)
 
     def hands_free(self):
         """Dictation was started some other way (clicking the bar): the next tap finishes it."""
@@ -246,26 +281,46 @@ class HoldToTalk:
             self._state = IDLE
             self._swallowed.clear()
 
+    def _install(self):
+        return user32.SetWindowsHookExW(WH_KEYBOARD_LL, self._proc, kernel32.GetModuleHandleW(None), 0)
+
     def _loop(self, ready: threading.Event):
         self._thread_id = kernel32.GetCurrentThreadId()
-        hook = user32.SetWindowsHookExW(WH_KEYBOARD_LL, self._proc, kernel32.GetModuleHandleW(None), 0)
+        self._hook_ident = threading.get_ident()
+        hook = self._install()
+        self._hooked = bool(hook)
         ready.set()
         if not hook:
-            raise ctypes.WinError(ctypes.get_last_error())
+            log.error("Couldn't install the keyboard hook: %s", ctypes.WinError(ctypes.get_last_error()))
+            return
         msg = wintypes.MSG()
         while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
-            pass
+            if msg.message == WM_TIMER:
+                self._check_held()
+            elif msg.message == WM_REHOOK:
+                user32.UnhookWindowsHookEx(hook)
+                hook = self._install() or self._install()
+                if not hook:
+                    log.error("Couldn't install the keyboard hook again")
+                    return
         user32.UnhookWindowsHookEx(hook)
 
     def _hook(self, code, wparam, lparam):
-        if code >= 0:
-            kb = ctypes.cast(lparam, ctypes.POINTER(KBDLLHOOKSTRUCT)).contents
-            # Ignore our own Ctrl+V and anything else typed by software, and AltGr's fake Ctrl.
-            fake = kb.vkCode == VK_LCONTROL and kb.scanCode == ALTGR_FAKE_CTRL_SCAN
-            if not kb.flags & LLKHF_INJECTED and not fake:
-                down = wparam in (WM_KEYDOWN, WM_SYSKEYDOWN)
-                if self._on_key(kb.vkCode, down):
-                    return 1  # swallow
+        try:
+            if code >= 0:
+                kb = ctypes.cast(lparam, ctypes.POINTER(KBDLLHOOKSTRUCT)).contents
+                # Ignore our own Ctrl+V and anything else typed by software, and AltGr's fake Ctrl.
+                fake = kb.vkCode == VK_LCONTROL and kb.scanCode == ALTGR_FAKE_CTRL_SCAN
+                if not kb.flags & LLKHF_INJECTED and not fake:
+                    down = wparam in (WM_KEYDOWN, WM_SYSKEYDOWN)
+                    if self._on_key(kb.vkCode, down):
+                        return 1  # swallow
+        except Exception:
+            # Whatever went wrong, the key goes on: a callback that raises returns garbage, which
+            # Windows takes as "swallow it", for every key on the system.
+            self._failures += 1
+            if self._failures in (1, 10, 100, 1000):
+                log.exception("The keyboard hook failed (%d times so far)", self._failures)
         return user32.CallNextHookEx(None, code, wparam, lparam)
 
     def _active(self) -> bool:
@@ -276,6 +331,10 @@ class HoldToTalk:
         with self._lock:
             if self._recorder:
                 return self._record_key(vk, down)
+            if down and vk in self._all_vks and vk not in self._down:
+                # Forget keys let go where the hook couldn't see (they'd complete the combo for
+                # ever after). Only here: a wrong answer can at worst keep a combo from starting.
+                self._down = {k for k in self._down if k in self._swallowed or _held(k)}
             repeat = down and vk in self._down
             was = self._active()
             if down:
@@ -337,6 +396,7 @@ class HoldToTalk:
         if self._state == IDLE:
             self._state = HOLDING
             self._down_at = time.monotonic()
+            self._watch()
             self.on_start()
         elif self._state == TAP_WAIT:
             # Second tap of a double tap: hands-free.
@@ -345,6 +405,31 @@ class HoldToTalk:
             self.on_lock()
         elif self._state == LOCKED:
             self._state = UNLOCKING
+            self._watch()
+
+    def _watch(self):
+        """Starts checking that the hotkey is still held (_check_held), on the hook's thread."""
+        if not self._watch_timer and threading.get_ident() == self._hook_ident:
+            self._watch_timer = user32.SetTimer(None, 0, WATCH_MS, None)
+
+    def _check_held(self):
+        """While the hotkey is held: if Windows says it isn't, it was let go where the hook
+        couldn't see (a UAC prompt, the lock screen), so it's released now. Otherwise the mic would
+        keep recording until the next press, and that release would paste it all."""
+        with self._lock:
+            if self._state in (HOLDING, UNLOCKING):
+                # Keys the hook swallows can't be asked about; a combo's modifiers can.
+                judged = [part for part in self._parts if not part & self._swallow]
+                if not judged or all(any(_held(vk) for vk in part) for part in judged):
+                    if judged:
+                        return  # still held: check again
+                else:
+                    log.info("The shortcut was let go out of the hook's sight; taking it as released")
+                    self._down = {vk for vk in self._down if vk in self._swallowed or _held(vk)}
+                    self._released()
+            if self._watch_timer:
+                user32.KillTimer(None, self._watch_timer)
+                self._watch_timer = 0
 
     def _released(self):
         # Finishing on release (not press) means the keys are up again before the text is pasted.

@@ -146,7 +146,9 @@ class App(QObject):
             on_start=self.start.emit, on_finish=self.finish.emit,
             on_cancel=self.cancel.emit, on_lock=self.lock.emit, hotkey=self.hotkey,
         )
-        self.keys.start()
+        if not self.keys.start():
+            self.pill.show_message("Windows wouldn't let Murmur watch the shortcut. Click the bar to dictate.",
+                                   error=True, ms=10000, action="Open log", on_click=self.open_log)
         threading.Thread(target=self.load, daemon=True).start()
 
     # Loading.
@@ -442,6 +444,9 @@ class App(QObject):
         self._release_timer.stop()
         if self.window is None:
             self.window = MainWindow(self)
+            # Making the web view holds Python's GIL for up to a second, long enough for Windows
+            # to drop the keyboard hook if a key was pressed meanwhile.
+            self.keys.rehook()
         self.window.bring_to_front()
 
     def _release_window(self):

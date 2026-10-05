@@ -35,6 +35,12 @@ def setup():
         log.critical("Uncaught exception in thread %s", name,
                      exc_info=(args.exc_type, args.exc_value, args.exc_traceback))
 
+    def unraisable_hook(unraisable):
+        # Exceptions Python can't raise anywhere, like in a ctypes callback (the keyboard hook).
+        log.error("Unraisable exception in %r", unraisable.object,
+                  exc_info=(unraisable.exc_type, unraisable.exc_value, unraisable.exc_traceback))
+
     # Qt slots report their exceptions through sys.excepthook too.
     sys.excepthook = excepthook
     threading.excepthook = thread_excepthook
+    sys.unraisablehook = unraisable_hook
