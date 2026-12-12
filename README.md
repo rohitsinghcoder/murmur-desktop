@@ -1,31 +1,48 @@
 # Murmur Desktop
 
-Private voice typing for Windows. Hold **Right Ctrl**, speak, let go, and your words are typed
-into whatever app you're in. Speech recognition runs entirely on your computer. No internet, no
-account, nothing leaves the machine.
+Fast AI voice typing for Windows with automatic offline fallback. Hold **Right Ctrl**, speak, let
+go, and clean, punctuated text is typed straight into whatever app you're in.
 
-The Windows companion to [Murmur for Android](https://github.com/rohitsinghcoder/Murmur), with the
-same text cleanup.
+## Speech engines
 
+Select a provider in **Settings → Engine & AI**. Store credentials there using Windows encryption.
+Existing Groq setups keep their provider unless changed. Choosing a provider permits requests to
+that service. When using a cloud engine, your audio and vocabulary are sent to that provider.
+Google may use [free-tier data](https://aistudio.google.com/docs/pricing#gemini-transcribe-1)
+to improve its products.
+
+- **Gemini** uses `gemini-transcribe-1` for recorded speech. Smart formatting happens in
+  the transcription request. Clips under one minute normally need one request. Longer recordings
+  split at pauses after a minute, or after two minutes of continuous speech. Check
+  [AI Studio](https://aistudio.google.com/rate-limit) for actual project limits. In-app counts
+  track attempts since startup, including failed requests.
+- **Gemini Live** streams 16 kHz PCM while speaking and inserts only the final transcript. If the
+  service is busy or the connection drops, the app tries standard Gemini for the affected section.
+- **Groq** offers Whisper v3 and Turbo, with Qwen or GPT-OSS cleanup. Its cleanup can use the
+  application name and up to 120 characters before your cursor.
+- **Auto** permits both cloud services, including fallback. It prefers Gemini for Smart and
+  multilingual dictation and Groq for English Polish or Exact. Manual choices stay with one
+  vendor. If cloud transcription fails, a compatible installed model can recover affected audio.
+- **Voice edits** use the highlighted text as input in compatible cloud modes. If the destination
+  changes, Murmur offers Copy instead of automatically pasting into a different window.
+- **Exact** skips rewriting, commands, replacements and script conversion. Switching individual
+  formatting rules off uses local formatting of the raw transcript. Polish is specific to Groq.
+- **Hinglish** applies experimental local romanization to Hindi words. Spellings can vary.
+- **Private mode** disables cloud dictation, text context, learning, new history and disk recovery.
+  It leaves earlier history and recovery files intact. With history enabled, failed cloud
+  recordings can be recovered on Home. The pending audio and partial results use Windows DPAPI.
+  Retry uses your currently selected engine. Disabling history also prevents new retry files.
+- **Offline models** Runs [NVIDIA Parakeet TDT 0.6B v2](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v2)
+    (English, fastest & sharpest punctuation) and [NVIDIA Nemotron 3.5 ASR Streaming 0.6B](https://huggingface.co/nvidia/nemotron-3.5-asr-streaming-0.6b)
+    (40 languages including Hindi & English) through [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) on your CPU.
+- **Encrypted API key storage:** Your Groq and Gemini API keys are encrypted at rest using Windows DPAPI
+  (`%USERPROFILE%\.murmur\secrets.json`), and password fields are never read.
 - Hold-to-talk from any app; double-tap Right Ctrl for hands-free, Esc to cancel
-- A small bar at the bottom of the screen shows your voice while you speak
-- Accurate punctuation and capitals, with "um", "uh" and stutters ("to to") left out; said in the
-  middle of a sentence, it carries on in lowercase
-- Writes numbers the way you'd type them: "twenty twenty five" → 2025, "fifty percent" → 50%,
-  "three thirty pm" → 3:30 PM, "five hundred rupees" → ₹500, "Rs 2,450" → ₹2,450
-- Say "new line" or "new paragraph" to start one
-- Words: names and jargon Murmur listens for and spells your way ("Kubernetes", "sherpa-onnx"),
-  and it learns from the words you correct after a dictation
-- Snippets: say "my email", get your address
+- A small bar at the bottom of the screen shows your voice while you speak (and glows violet in Voice-Edit mode)
+- Dictionary & Snippets: names, jargon, and auto-learning from fixes you make right after dictation — fed into Whisper prompt biasing, AI cleanup context, and offline hotwords
 - Your clipboard is put back after pasting, and dictations stay out of Win+V history
-- History of everything you've dictated, searchable, with a count of the time you've saved
-- Light and dark themes
-- English only for now
-
-It uses NVIDIA's [Parakeet TDT 0.6B v2](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v2) speech model
-(int8) through [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx), on the CPU. While you talk,
-Murmur transcribes in the background at every pause, so the text is usually ready the moment
-you let go.
+- Searchable History grouped by day with app filter, engine source tags, and time-saved stats
+- Light and dark themes; English, Hindi, Hinglish and automatic language detection
 
 ## What you need
 
@@ -81,7 +98,8 @@ git clone https://github.com/rohitsinghcoder/murmur-desktop.git
 cd murmur-desktop
 python -m venv .venv
 .venv\Scripts\python -m pip install -r requirements-dev.txt
-.venv\Scripts\python scripts\fetch_model.py
+.venv\Scripts\python scripts\fetch_model.py              # Parakeet TDT 0.6B v2 (English)
+.venv\Scripts\python scripts\fetch_model.py nemotron-3.5 # Optional: Nemotron 3.5 ASR 0.6B (40 langs)
 .venv\Scripts\python -m murmur
 ```
 
@@ -113,37 +131,36 @@ Right-click the tray icon for **Paste last dictation** (into the app you were in
 dictation**, your **Recent** dictations, **Pause Murmur** (the shortcut and the bar stop
 dictating until you resume), and **Quit Murmur**.
 
-Open the Murmur window from the Start menu or by clicking the tray icon. **Ctrl+1** to **4**
-switch between its pages:
+Open Murmur from the Start menu or click its tray icon. Use the sidebar to pause or resume
+dictation, open the active engine’s settings, and switch between Light, Dark and System.
+System follows your Windows appearance.
 
-- **Home:** your stats (words, words per minute, streak, and how much faster than typing that
-  is), a box to try dictation, and your history grouped by day, with a filter by app. Copy a
-  dictation with its copy button (or Enter); right-click it (or use ⋯) to delete it, with a few
-  seconds to undo, or to fix a word Murmur got wrong. Search (Ctrl+F) highlights what matches.
-  Dictations in the try-it box are practice and aren't saved.
-- **Words:**
-  - *Words:* names, products and jargon. Murmur listens for them and writes them exactly as you
-    gave them ("Kubernetes", "sherpa-onnx"). If it keeps writing one wrong, add what it writes
-    as "heard as". With **Learn from my fixes** on, a word you correct after a dictation is
-    added here by itself, marked Learned (undo it from the bar).
-  - *Snippets:* say a phrase, get your text, even several lines. Phrases of two or more words
-    work mid-sentence ("send it to my email"); a single word only works said on its own.
-- **Settings:**
-  - *Shortcut:* push-to-talk on any key or combo, like Right Alt, F9 or Ctrl + Shift + Space.
-  - *General:* start with Windows, which microphone to use (with a test), a soft sound when
-    Murmur starts and stops listening, and freeing memory when idle.
-  - *Text:* remove filler words and stutters, write numbers as digits, voice commands; each can
-    be turned off.
-  - *Appearance:* System, Light or Dark theme, and whether the bar shows when idle.
-  - *History:* keep it forever, a year, 30 days, or not at all; export it as Markdown or text;
-    or clear it.
-- **About:** the speech model, a speed test, where your data is kept, and the log.
+- **Home (Ctrl+1)** shows your shortcut, speaking speed, words dictated, estimated time saved
+  and daily streak. Choose **Try dictation** to practice without saving to history.
+  Search saved dictations with Ctrl+F or filter by app. Use the copy button or press Enter
+  on a focused row to copy the whole dictation. Right-click a word to correct it, or use
+  the ⋯ menu to delete a dictation. Ctrl+Z undoes a recent deletion.
+- **Dictionary (Ctrl+2)** stores preferred spellings of names and technical terms. Enter
+  misheard versions under **Heard as** to have Murmur correct them. **Learn from my fixes**
+  adds words you correct after dictating and marks them as learned.
+- **Snippets (Ctrl+5)** expands spoken phrases into text, including multiple lines.
+  Triggers with two or more words work mid-sentence. Say single-word triggers on their own.
+- **Settings (Ctrl+3)** groups the shortcut, microphone and startup options under **General**.
+  Choose cloud or local transcription, language and cleanup in **Engine & AI**. Manage
+  fillers, digits and commands in **Formatting**. **Appearance & history** controls the theme,
+  floating bar, history retention, export and deletion.
+- **About (Ctrl+4)** shows model details, a speed test and links to your data folder and log.
 
 Closing the window keeps Murmur running in the tray. Quit from the tray icon's menu. History,
 settings and the log (`murmur.log`, which never includes what you said) are stored only on your
 PC, in `%USERPROFILE%\.murmur`.
 
 ## Other tools
+
+Run `python scripts/bench_providers.py` for the bundled English sample. Add `--cloud` to
+send the sample to configured cloud engines and compare release latency and word error rates.
+Optional `--clip sample.wav --reference sample.txt` uses a custom mono 16 kHz recording.
+The benchmark excludes Windows insertion. About shows the actual release-to-delivery time.
 
 - `python -m murmur.console`: try dictation in the terminal (Enter to start and stop)
 - `python bench.py [file.wav] [-t 4 6]`: how fast the model runs on your machine
@@ -163,7 +180,7 @@ PC, in `%USERPROFILE%\.murmur`.
   keyboard hook, which some antivirus tools flag. It only reacts to the shortcut and Esc;
   nothing you type is recorded, and nothing is sent over the network.
 - **Learning from your fixes** reads the text around a dictation for two minutes after pasting
-  it, on your PC only, to spot a word you correct. Turn it off on the Words page.
+  it, on your PC only, to spot a word you correct. Turn it off on the Dictionary page.
 
 ## Troubleshooting
 
@@ -171,7 +188,7 @@ PC, in `%USERPROFILE%\.murmur`.
 |---|---|
 | Nothing happens when I hold Right Ctrl | Check the tray icon shows the coloured logo (grey means the model is still loading, or Murmur is paused: resume it from the tray menu). Some keyboards have no Right Ctrl; pick another shortcut in Settings. |
 | The pill says the microphone is unavailable or silent | Windows Settings → Privacy & security → Microphone: turn on **Microphone access** and **Let desktop apps access your microphone**. With more than one mic, pick the right one in Murmur's Settings. |
-| Words come out wrong | Speak at a normal pace, close to the mic; built-in laptop mics in a noisy room struggle. For names and jargon it gets wrong, add them on the Words page (and what it writes instead as "heard as"). |
+| Words come out wrong | Speak at a normal pace, close to the mic; built-in laptop mics in a noisy room struggle. For names and jargon it gets wrong, add them on the Dictionary page (and what it writes instead as "heard as"). |
 | Text doesn't appear in one particular app | Some apps block pasting, and apps run as administrator can't be typed into (Murmur copies the text instead). It's still in your history, and in the tray menu under **Copy last dictation**. |
 | `setup.bat` says packages failed | Install Python 3.12, delete `%USERPROFILE%\.murmur\venv`, run `setup.bat` again. |
 | I want to see errors | About → **Open log**, or open `%USERPROFILE%\.murmur\murmur.log`. |

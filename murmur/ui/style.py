@@ -4,19 +4,17 @@ import struct
 from pathlib import Path
 
 from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QRectF, Qt
-from PySide6.QtGui import QColor, QFontDatabase, QIcon, QImage, QPainter, QPainterPath, QPen, QPixmap
+from PySide6.QtGui import (QColor, QFontDatabase, QIcon, QImage, QLinearGradient, QPainter,
+                           QPainterPath, QPixmap)
 
 # Window background per theme, matching --bg in web/style.css.
-BG = {"dark": "#0d0d0f", "light": "#ffffff"}
+BG = {"dark": "#191a1d", "light": "#fffefd"}
 FONTS = Path(__file__).resolve().parent / "web" / "fonts"
 
-# The logo: five bars of a voice waveform, shaped like an M, on a charcoal tile. The middle bar
-# is the accent, like a recording light. Same drawing as LOGO in web/app.js.
-BAR_HEIGHTS = [0.30, 0.54, 0.34, 0.54, 0.30]
-TILE = "#1d1d20"
-BAR = "#ededee"
-ACCENT = "#e07a50"
-DIMMED = "#6f6f76"  # all bars while the model is loading
+# The Home waveform, on a dark tile for contrast against either Windows theme.
+BAR_HEIGHTS = [12, 30, 18, 26, 10]
+ACCENT = "#ff895d"
+DIMMED = "#949495"
 
 
 def logo_image(size: int, gray=False) -> QImage:
@@ -25,22 +23,21 @@ def logo_image(size: int, gray=False) -> QImage:
     p = QPainter(img)
     p.setRenderHint(QPainter.Antialiasing)
     s = float(size)
-    edge = max(1.0, s / 96)
     tile = QPainterPath()
     tile.addRoundedRect(QRectF(0, 0, s, s), s * 0.25, s * 0.25)
-    p.fillPath(tile, QColor(TILE))
-    rim = QPainterPath()
-    rim.addRoundedRect(QRectF(edge / 2, edge / 2, s - edge, s - edge), s * 0.25 - edge / 2, s * 0.25 - edge / 2)
-    p.setPen(QPen(QColor(255, 255, 255, 31), edge))
-    p.drawPath(rim)
+    grad = QLinearGradient(0, 0, 0, s)
+    grad.setColorAt(0, QColor("#333438"))
+    grad.setColorAt(1, QColor("#191a1d"))
+    p.fillPath(tile, grad)
 
-    w, gap = s * 0.095, s * 0.06
-    x = (s - (5 * w + 4 * gap)) / 2
+    unit = s / 44
+    w = 5 * unit
     p.setPen(Qt.NoPen)
-    for i, h in enumerate(BAR_HEIGHTS):
-        p.setBrush(QColor(DIMMED if gray else ACCENT if i == 2 else BAR))
-        h *= s
-        p.drawRoundedRect(QRectF(x + i * (w + gap), (s - h) / 2, w, h), w / 2, w / 2)
+    p.setBrush(QColor(DIMMED if gray else ACCENT))
+    for i, height in enumerate(BAR_HEIGHTS):
+        h = height * unit
+        x = (5.5 + 7 * i) * unit
+        p.drawRoundedRect(QRectF(x, (s - h) / 2, w, h), w / 2, w / 2)
     p.end()
     return img
 
@@ -94,17 +91,17 @@ def title_bar(widget, theme: str):
     ctypes.windll.dwmapi.DwmSetWindowAttribute(hwnd, 20, ctypes.byref(dark), ctypes.sizeof(dark))
 
 
-# The tray menu, like the row menu in web/style.css.
+# The tray menu, harmonised with the menus in web/style.css.
 _MENU = """
-QMenu {{ background: {bg}; color: {text}; border: 1px solid {line}; border-radius: 8px; padding: 4px; }}
-QMenu::item {{ padding: 7px 22px 7px 12px; border-radius: 6px; }}
+QMenu {{ background: {bg}; color: {text}; border: 1px solid {line}; border-radius: 12px; padding: 5px; }}
+QMenu::item {{ padding: 7px 22px 7px 12px; border-radius: 8px; }}
 QMenu::item:selected {{ background: {hover}; }}
 QMenu::item:disabled {{ color: {dim}; }}
 QMenu::separator {{ height: 1px; background: {line}; margin: 4px 8px; }}
 """
 _MENU_COLORS = {
-    "dark": {"bg": "#161618", "text": "#ededee", "line": "#27272b", "hover": "#222226", "dim": "#8e8e95"},
-    "light": {"bg": "#ffffff", "text": "#18181b", "line": "#e4e4e7", "hover": "#f4f4f5", "dim": "#686870"},
+    "dark": {"bg": "#202125", "text": "#f6f4ef", "line": "#303136", "hover": "#303035", "dim": "#a3a3ac"},
+    "light": {"bg": "#ffffff", "text": "#242421", "line": "#e8e5e0", "hover": "#efede8", "dim": "#73726c"},
 }
 
 

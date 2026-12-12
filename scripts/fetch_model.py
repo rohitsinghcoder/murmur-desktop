@@ -1,65 +1,72 @@
-"""Downloads the Parakeet speech model (~460 MB download, ~630 MB unpacked) into models/. Safe to re-run.
+"""Downloads verified speech models (~460 MB download, ~630-650 MB unpacked) into models/.
 
-The download is checked against the archive's SHA-256 (the installer's too, in murmur.iss) and
-unpacked beside the model's folder, which it only replaces once complete: an interrupted run
-leaves nothing that looks installed.
+    python scripts/fetch_model.py                # Parakeet TDT 0.6B v2 (default English model)
+    python scripts/fetch_model.py nemotron-3.5   # Nemotron 3.5 ASR 0.6B (40 languages, Hindi + English)
+    python scripts/fetch_model.py all            # Both local models
+
+Safe to re-run: already-downloaded models are skipped.
 """
-import hashlib
-import shutil
-import socket
 import sys
-import tarfile
-import urllib.request
 from pathlib import Path
 
-MODEL = "sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8"
-URL = f"https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/{MODEL}.tar.bz2"
-SHA256 = "157c157bc51155e03e37d2466522a3a737dd9c72bb25f36eb18912964161e1ad"  # = ModelSha256 in murmur.iss
-MODELS = Path(__file__).resolve().parent.parent / "models"
-# What a complete model has.
-FILES = ("encoder.int8.onnx", "decoder.int8.onnx", "joiner.int8.onnx", "tokens.txt")
+ROOT = Path(__file__).resolve().parent.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
 
+from murmur import model_download  # noqa: E402
 
-def progress(blocks, block_size, total):
-    done = blocks * block_size
-    if total > 0:
-        pct = min(100, done * 100 // total)
-        sys.stdout.write(f"\r  {done >> 20} / {total >> 20} MB ({pct}%)")
-        sys.stdout.flush()
+# Kept at module level for backwards compatibility with scripts/tests.
+MODEL = model_download.MODELS["parakeet"].folder
+URL = model_download.MODELS["parakeet"].url
+SHA256 = model_download.MODELS["parakeet"].sha256s[0]  # = ModelSha256 in murmur.iss
+MODELS = ROOT / "models"
+FILES = model_download.MODELS["parakeet"].files
 
 
 def sha256(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as f:
-        while block := f.read(1 << 20):
-            digest.update(block)
-    return digest.hexdigest()
+    return model_download.sha256_file(path)
+
+
+def _fetch(name: str):
+    spec = model_download.resolve_spec(name)
+    target = MODELS / spec.folder
+    if all((target / f).exists() for f in spec.files):
+        print(f"{spec.label}: already downloaded ({target}).")
+        return
+
+    print(f"Downloading {spec.label} (~{spec.size_mb} MB)...")
+    last = {"stage": "", "pct": -1}
+
+    def on_progress(stage: str, pct: int):
+        if stage == "downloading":
+            if pct != last["pct"]:
+                last["pct"] = pct
+                sys.stdout.write(f"\r  {pct}%")
+                sys.stdout.flush()
+        elif stage != last["stage"]:
+            last["stage"] = stage
+            if stage == "verifying":
+                print("\nChecking the download...")
+            elif stage == "unpacking":
+                print("Unpacking...")
+
+    try:
+        out = model_download.download_model(name, models_root=MODELS, on_progress=on_progress)
+    except ValueError as e:
+        sys.exit(f"{e}. Run setup.bat again.")
+    print(f"Done: {out}")
 
 
 def main():
-    target = MODELS / MODEL
-    if all((target / f).exists() for f in FILES):
-        print("Model already downloaded.")
-        return
-    MODELS.mkdir(exist_ok=True)
-    part = MODELS / f"{MODEL}.tar.bz2.part"
-    print("Downloading the speech model (~460 MB)...")
-    socket.setdefaulttimeout(60)  # a stalled download fails rather than hanging for ever
-    urllib.request.urlretrieve(URL, part, progress)
-    print("\nChecking the download...")
-    if sha256(part) != SHA256:
-        part.unlink()
-        sys.exit("The download was corrupt. Run setup.bat again.")
-    print("Unpacking...")
-    unpacking = MODELS / ".unpacking"
-    shutil.rmtree(unpacking, ignore_errors=True)
-    with tarfile.open(part, "r:bz2") as tar:
-        tar.extractall(unpacking, filter="data")
-    shutil.rmtree(target, ignore_errors=True)  # what an interrupted run left
-    (unpacking / MODEL).replace(target)
-    shutil.rmtree(unpacking, ignore_errors=True)
-    part.unlink()
-    print(f"Done: {target}")
+    args = sys.argv[1:]
+    if not args:
+        targets = ["parakeet"]
+    elif args == ["all"]:
+        targets = ["parakeet", "nemotron"]
+    else:
+        targets = args
+    for name in targets:
+        _fetch(name)
 
 
 if __name__ == "__main__":

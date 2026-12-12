@@ -18,8 +18,8 @@ import random
 import time
 
 from PySide6.QtCore import QPointF, QRect, QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import (QColor, QCursor, QFont, QFontMetricsF, QGuiApplication, QPainter,
-                           QPainterPath, QPen, QRegion)
+from PySide6.QtGui import (QColor, QCursor, QFont, QFontMetricsF, QGuiApplication,
+                           QPainter, QPainterPath, QPen, QRegion)
 from PySide6.QtWidgets import QWidget
 
 WIN_W, WIN_H = 420, 64
@@ -39,7 +39,7 @@ GATE = 0.1
 # Each bar gets a new random share of the level this often, so they move independently.
 JITTER_S = 0.09
 
-BG = QColor(8, 8, 10, 242)
+BG = QColor(21, 21, 23, 250)
 BORDER = QColor(255, 255, 255, 40)
 REST_BG = QColor(20, 20, 24, 200)
 REST_BORDER = QColor(255, 255, 255, 70)
@@ -52,7 +52,9 @@ BUTTON_HOVER = QColor(62, 62, 70)
 # The same red as the bar drawn in Settings (.pp-stop in web/style.css).
 STOP = QColor(229, 72, 77)
 STOP_HOVER = QColor(236, 102, 106)
-ACCENT = QColor(240, 147, 107)  # web/style.css --toast-accent: the accent, light enough on black
+ACCENT = QColor(255, 167, 127)
+VOICE_EDIT_BORDER = QColor(168, 125, 255, 195)  # violet rim & bars while Voice-Editing highlighted text
+VOICE_EDIT_BAR = QColor(186, 150, 255)
 MESSAGE_HOVER = QColor(30, 30, 35, 245)
 PAUSED_OPACITY = 0.4
 
@@ -110,6 +112,7 @@ class Pill(QWidget):
 
         self.state = "rest"
         self.loading = True
+        self.voice_edit = False  # True while speaking a Voice-Edit over highlighted text
         self.show_idle = True  # False (Settings): no resting bar, only the pill while in use
         self.covered = False  # a fullscreen window (a video, a game) is in front: no resting bar
         self.paused = False
@@ -183,14 +186,21 @@ class Pill(QWidget):
         return self.show_idle and not self.covered
 
     def recording(self, hands_free=False):
+        self.message_action = None
         self._message_timer.stop()
         self.state = "handsfree" if hands_free else "record"
+        self.voice_edit = False
         self.hover = self.hover_message = False
         self.recording_since = time.perf_counter()
         self.level = self.smooth_level = 0.0
         self.peak = GAIN_FLOOR
         self._move_to_cursor_screen()
         self._retarget()
+
+    def set_voice_edit(self, active: bool):
+        if self.voice_edit != active:
+            self.voice_edit = active
+            self.update()
 
     def hands_free(self):
         if self.state == "record":
@@ -207,13 +217,16 @@ class Pill(QWidget):
             self._retarget()
 
     def rest(self):
+        self.message_action = None
         self.state = "rest"
+        self.voice_edit = False
         self._move_to_cursor_screen()
         self._retarget()
 
     def done(self):
         """A brief check mark once the text is in, then back to resting."""
         self.state = "done"
+        self.voice_edit = False
         self.done_at = self.t
         self._retarget()
         self._message_timer.start(TICK_MS)
@@ -222,6 +235,7 @@ class Pill(QWidget):
         """A short message in the pill. With `on_click`, clicking it does that and dismisses it;
         `action` names that ("Undo") and is drawn after the text, in the accent."""
         self.state = "message"
+        self.voice_edit = False
         self.message, self.message_error = text, error
         self.message_action = on_click
         self.action_label = action if on_click else ""
@@ -392,8 +406,14 @@ class Pill(QWidget):
             rest_w, record_w = SIZES["rest"][0], SIZES["record"][0]
             p.setOpacity(max(0.0, min(1.0, (r.width() - rest_w) / (record_w - rest_w))))
         hovered = self.state == "message" and self.hover_message
-        p.fillPath(path, REST_BG if resting else MESSAGE_HOVER if hovered else BG)
-        p.setPen(QPen(REST_BORDER if resting else BORDER, 1))
+        active_ve = self.voice_edit and self.state in ("record", "handsfree", "process")
+
+        # Keep the capsule readable over light and dark applications.
+        fill = REST_BG if resting else MESSAGE_HOVER if hovered else BG
+        rim = VOICE_EDIT_BORDER if active_ve else REST_BORDER if resting else BORDER
+        p.fillPath(path, fill)
+        p.setPen(QPen(rim, 1.5 if active_ve else 1.0))
+        p.setBrush(Qt.NoBrush)
         p.drawPath(path)
         p.setOpacity(1.0)
 
@@ -439,7 +459,7 @@ class Pill(QWidget):
                 left -= leg
                 if left <= 0:
                     break
-            p.setPen(QPen(WHITE, 2.2, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+            p.setPen(QPen(QColor(134, 245, 182), 2.3, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
             p.setBrush(Qt.NoBrush)
             p.drawPath(tick)
             return
@@ -447,16 +467,19 @@ class Pill(QWidget):
         x0 = cx - BARS_W / 2
         if self.state == "handsfree":
             cancel, stop = self._buttons()
-            p.setPen(Qt.NoPen)
+            # Cancel
+            p.setPen(QPen(QColor(255, 255, 255, 62), 0.9))
             p.setBrush(BUTTON_HOVER if self.hover_button == "cancel" else BUTTON)
             p.drawEllipse(cancel, 11, 11)
             p.setPen(QPen(WHITE, 1.6, Qt.SolidLine, Qt.RoundCap))
             d = 3.6
             p.drawLine(cancel + QPointF(-d, -d), cancel + QPointF(d, d))
             p.drawLine(cancel + QPointF(-d, d), cancel + QPointF(d, -d))
-            p.setPen(Qt.NoPen)
+            # Stop
+            p.setPen(QPen(QColor(255, 210, 212, 120), 0.9))
             p.setBrush(STOP_HOVER if self.hover_button == "stop" else STOP)
             p.drawEllipse(stop, 11, 11)
+            p.setPen(Qt.NoPen)
             p.setBrush(WHITE)
             p.drawRoundedRect(QRectF(stop.x() - 3.5, stop.y() - 3.5, 7, 7), 1.5, 1.5)
             # How long it's been going, after the bars; the two are centred together.
@@ -469,16 +492,17 @@ class Pill(QWidget):
                        Qt.AlignLeft | Qt.AlignVCenter, f"{secs // 60}:{secs % 60:02d}")
 
         p.setPen(Qt.NoPen)
+        bar_base = VOICE_EDIT_BAR if active_ve else WHITE
         for i in range(BARS):
             if self.state == "process":
                 # A shimmer travelling across the dots.
                 wave = max(0.0, math.sin(self.t * 7 - i * 0.7)) ** 2
                 h = BAR_MIN + 5 * wave
-                c = QColor(WHITE)
+                c = QColor(bar_base)
                 c.setAlphaF(0.45 + 0.55 * wave)
             else:
                 h = self.bars[i]
-                c = WHITE
+                c = bar_base
             p.setBrush(c)
             p.drawRoundedRect(QRectF(x0 + i * (BAR_W + BAR_GAP), cy - h / 2, BAR_W, h), BAR_W / 2, BAR_W / 2)
 

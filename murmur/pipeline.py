@@ -8,19 +8,46 @@ and snippets.
 """
 import re
 
-from . import casing, cleanup, commands, numbers, repeats, replace, vocabulary
+from . import casing, cleanup, commands, indic, numbers, repeats, replace, vocabulary
 
 # A single capitalised word: written as given by the model when it's the name, and very likely an
 # ordinary word too ("react", "linear", "notion"), which must stay as said.
 _PLAIN_NAME = re.compile(r"[A-Z][a-z]+")
+_MULTI_SPACE = re.compile(r"[ \t]{2,}")
 
 
-def process(text: str, settings: dict) -> str:
+def apply_user_rules(text: str, settings: dict) -> str:
+    """Applies only the user's vocabulary casing, dictionary replacements, and snippets.
+    Used after Groq Smart AI cleanup so personal spellings and snippets always win."""
+    terms = [t for t in vocabulary.terms(settings) if not _PLAIN_NAME.fullmatch(t)]
+    pairs = [[t, t] for t in terms] + list(settings.get("dictionary", ()))
+    text = replace.dictionary(text, pairs)
+    return replace.snippets(text, settings.get("snippets", ()))
+
+
+def format_smart(text, settings, language):
+    if language == "hinglish":
+        text = indic.hinglish(text)
+    if settings.get("digits", True):
+        text = indic.format_indian(text)
+    return apply_user_rules(text, settings)
+
+
+def process(text: str, settings: dict, language: str = "en") -> str:
+    if settings.get("cleanup_style") == "exact":
+        return text
+    if language == "hinglish":
+        text = indic.hinglish(text)
+    english = language == "en" or (language == "auto" and text.isascii())
+    if not english:
+        text = _MULTI_SPACE.sub(" ", text).strip()
+        text = numbers.tidy_digits(text)
+        return apply_user_rules(text, settings)
     if settings.get("remove_fillers", True):
         # Fillers first: "we, uh, we should" is a stutter once the "uh" is out.
         text = repeats.remove(cleanup.remove_fillers(text))
     if settings.get("digits", True):
-        text = numbers.format(text)
+        text = indic.format_indian(numbers.format(text))
     # Numbers the model already wrote as digits (3.30pm, 500 rupees) are tidied either way:
     # that's formatting, not turning words into digits.
     text = numbers.tidy_digits(text)

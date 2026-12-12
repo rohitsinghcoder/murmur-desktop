@@ -350,13 +350,19 @@ def _restore_later(token):
         _restore(saved, only_if=ours)
 
 
-def paste(text: str, space_before=False) -> str:
+def destination():
+    window = focus_window()
+    return (window, window_pid(window[0])) if window else None
+
+
+def paste(text: str, space_before=False, target=None) -> str:
     """Puts text into the focused app. Returns how: "paste" or "type", or "copy" when the app
     runs as administrator: Windows drops our keystrokes there, so the text is left on the
     clipboard for the user to paste instead."""
+    if target is not None and destination() != target:
+        return "held"
     if foreground_elevated():
-        copy(text, history=False)
-        return "copy"
+        return "copy" if copy(text, history=False) else "held"
     if space_before:
         text = " " + text
     global _pending
@@ -367,11 +373,16 @@ def paste(text: str, space_before=False) -> str:
         if previous is None or not _write_clipboard(text):
             if previous is not None:
                 _restore(previous)  # the failed write may have emptied it
+            if target is not None and destination() != target:
+                return "held"
             type_keys(text)
             return "type"
         ours = user32.GetClipboardSequenceNumber()
         _wait_readable()
         _wait_modifiers_up()
+        if target is not None and destination() != target:
+            _restore(previous, only_if=ours)
+            return "held"
         _send(_ctrl_v())
         token = object()
         timer = threading.Timer(RESTORE_AFTER_S, _restore_later, args=(token,))

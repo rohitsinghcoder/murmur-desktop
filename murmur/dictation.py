@@ -16,16 +16,19 @@ import gc
 import logging
 import math
 import queue
+import copy
 import threading
 import time
 from collections import deque
 from concurrent.futures import Future, ThreadPoolExecutor
+from dataclasses import dataclass
 from typing import Callable
 
 import numpy as np
 import sounddevice as sd
 
-from . import casing, cleanup, engine, mics, vocabulary
+from . import casing, cleanup, engine, gemini, groq_client, mics, pipeline, providers, retry_cache, vocabulary
+from .recording import Recording, OnlineSession
 from .audio import BLOCK, SR, db, level  # noqa: F401 (also used as dictation.SR etc.)
 
 log = logging.getLogger(__name__)
@@ -89,6 +92,25 @@ PUNCTUATION = ",.;:!?"
 
 
 Tokens = list[tuple[str, float]]
+
+
+@dataclass
+class DictationTag:
+    """Metadata attached to one dictation by App; updated with source and Voice-Edit flags."""
+    app: str | None = None
+    context_future: Future | None = None
+    before_cursor: str | None = None
+    selected_text: str | None = None
+    source_label: str = ""
+    short_source: str = ""
+    replace_selection: bool = False
+    target: tuple | None = None
+    private: bool = False
+    exact: bool = False
+    released: float = 0.0
+    caret: tuple = (None, 0.0)
+    learn: bool = True
+    save_history: bool = True
 
 
 class Session:
@@ -260,6 +282,12 @@ def _agree(before: str, piece: str) -> str:
 class Dictation:
     """One reusable dictation runner. Callbacks run on a background thread.
 
+    Supports:
+    - Hybrid Cloud (Groq Whisper v3/Turbo + Smart AI cleanup + Voice-Edit) with progressive
+      chunking, automatic offline fallback, and failed-clip retry preservation.
+    - Local offline mode via NVIDIA Parakeet TDT 0.6B v2 (piece-by-piece with pause speculation)
+      or NVIDIA Nemotron 3.5 ASR Streaming 0.6B (40 languages, streamed live while talking).
+
     A new dictation can start while the last one is still being transcribed (a press right after
     a release used to go unheard): only the recording is one at a time. Each dictation then ends
     with exactly one callback (on_done, on_silent, on_error or on_dropped), in the order they were
@@ -278,23 +306,31 @@ class Dictation:
         mic: str = "",
         tidy: Callable[[str], str] = cleanup.tidy,
         vocab: vocabulary.Vocabulary | None = None,
+        get_config: Callable[[], dict] | None = None,
+        client: groq_client.GroqClient | None = None,
+        on_voice_edit: Callable[[bool], None] = lambda active: None,
+        on_retry_changed: Callable[[], None] = lambda: None,
     ):
         self.rec = rec
+        self._rec_kind: str | None = "parakeet" if rec is not None else None
         self.tidy = tidy
         self.vocab = vocab  # terms to listen for (vocabulary.py); replaced when settings change
+        self.get_config = get_config
+        self.client = client or groq_client.default_client
         self.on_levels = on_levels
         self.on_done = on_done
         self.on_error = on_error
         self.on_silent = on_silent  # instead of on_done, when the mic recorded only silence
         self.on_auto_stop = on_auto_stop  # finished by itself (hands-free, or too long); on_done follows
         self.on_dropped = on_dropped  # instead of on_done, when it was cancelled
+        self.on_voice_edit = on_voice_edit
+        self.on_retry_changed = on_retry_changed
         self.mic = mic  # the microphone's name, "" for Windows' default (mics.find)
-        self.hands_free = False  # set while listening, when it switches to hands-free
-        # One transcription at a time: they share the model and the CPU.
+        self._active = Recording()
+        # One local transcription at a time: they share the model and the CPU.
         self.executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="murmur-decode")
-        self._recording = False
-        self._stopped_at = 0.0
-        self._cancelled = False
+        # Network pool for progressive Groq STT chunks and TLS warm-up.
+        self._net_pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="murmur-net")
         self._live = threading.Lock()  # held while a dictation records
         self._in_flight = 0  # dictations started and not yet delivered
         self._count_lock = threading.Lock()
@@ -317,91 +353,151 @@ class Dictation:
     def recording(self) -> bool:
         return self._live.locked()
 
-    def transcribe(self, audio: np.ndarray) -> str:
+    def _cfg(self) -> dict | None:
+        return copy.deepcopy(self.get_config()) if self.get_config is not None else None
+
+    def _use_cloud(self, cfg: dict | None) -> bool:
+        return providers.route(cfg) != "offline"
+
+    def _offline_kind(self, cfg: dict | None) -> str:
+        if not cfg:
+            return "parakeet"
+        return engine.resolve_offline_model(cfg.get("offline_model", "auto"), cfg.get("language", "en"))
+
+    def transcribe(self, audio: np.ndarray, language: str = "en") -> str:
         """Transcribes on the decode thread, so it never runs at the same time as a dictation."""
-        return self.executor.submit(lambda: engine.transcribe(self._model(), audio, self.vocab)).result()
+        cfg = self._cfg()
+        kind = self._offline_kind(cfg)
+        if kind == "nemotron":
+            return self.executor.submit(lambda: engine.transcribe_nemotron(self._model("nemotron"), audio, language)).result()
+        return self.executor.submit(lambda: engine.transcribe(self._model("parakeet"), audio, self.vocab)).result()
 
     @property
     def loaded(self) -> bool:
         return self.rec is not None
 
-    def _model(self):
-        """The model, loaded again first if it was unloaded to save memory. On the decode thread."""
-        if self.rec is None:
-            t0 = time.perf_counter()
+    @property
+    def loaded_kind(self) -> str | None:
+        return self._rec_kind
+
+    def _model(self, kind: str = "parakeet"):
+        """The requested local model, loaded (or switched) on the decode thread."""
+        if self.rec is not None and self._rec_kind == kind:
+            return self.rec
+        t0 = time.perf_counter()
+        if self.rec is not None:
+            self.rec = None
+            self._rec_kind = None
+            engine.unload()
+            gc.collect()
+        if kind == "nemotron":
+            rec = engine.load_nemotron()
+            engine.transcribe_nemotron(rec, np.zeros(SR, np.float32), "en")
+        else:
             rec = engine.load()
             engine.transcribe(rec, np.zeros(SR, np.float32))  # warm-up, as at start
-            self.rec = rec
-            log.info("Speech model loaded again in %.1f s", time.perf_counter() - t0)
+        self.rec = rec
+        self._rec_kind = kind
+        log.info("Speech model (%s) loaded in %.1f s", kind, time.perf_counter() - t0)
         return self.rec
 
     def unload(self):
-        """Frees the model's memory; the next dictation loads it again while you speak. Queued
-        on the decode thread, after any transcription still running."""
+        """Frees the local model's memory; the next local dictation loads it again while you speak.
+        Queued on the decode thread, after any transcription still running."""
         def drop():
             if self.rec is None or self.busy:
                 return
             self.rec = None
+            self._rec_kind = None
             engine.unload()
             gc.collect()
             log.info("Speech model unloaded to save memory")
         self.executor.submit(drop)
 
-    def preload(self):
-        """Starts loading the model now if it was unloaded, so it's there when needed."""
-        if self.rec is None:
-            self.executor.submit(self._model)
+    def preload(self, kind: str | None = None):
+        """Starts loading the local model now if it was unloaded (skipped in Hybrid Cloud mode)."""
+        cfg = self._cfg()
+        if kind is None and self._use_cloud(cfg):
+            return
+        want = kind or self._offline_kind(cfg)
+        if self.rec is None or self._rec_kind != want:
+            if want == "nemotron" and not engine.is_nemotron_installed():
+                return
+            if want == "parakeet" and not engine.is_model_installed():
+                return
+            self.executor.submit(self._model, want)
+
+    @property
+    def hands_free(self):
+        return self._active.hands_free
+
+    @hands_free.setter
+    def hands_free(self, value):
+        self._active.hands_free = value
 
     def listen(self, hands_free=False, tag=None) -> bool:
-        """Starts listening. Returns False if a dictation is still recording."""
+        cfg = self._cfg()
         if not self._live.acquire(blocking=False):
             return False
-        self._recording = True
-        self._stopped_at = 0.0
-        self._cancelled = False
-        self.hands_free = hands_free
+        rec = self._active = Recording(hands_free)
         before, delivered = self._delivered, threading.Event()
         self._delivered = delivered
         with self._count_lock:
             self._in_flight += 1
-        # If the model was unloaded, it loads while you speak; the text waits for it, not the mic.
-        self.preload()
-        threading.Thread(target=self._run, args=(before, delivered, tag), name="murmur-dictation",
-                         daemon=True).start()
+        if isinstance(tag, DictationTag) and cfg:
+            tag.private = cfg.get("private_mode", False)
+            tag.exact = cfg.get("cleanup_style") == "exact"
+            tag.learn = cfg.get("learn_fixes", True) and not tag.private and not tag.exact
+            tag.save_history = cfg.get("keep_history") != "off" and not tag.private
+        provider = providers.route(cfg)
+        if provider == "gemini":
+            self._net_pool.submit(gemini.default_client.preconnect, rec.cancel)
+        elif provider == "groq":
+            self._net_pool.submit(self.client.warm_up, cfg["api_key"])
+        elif not self._use_cloud(cfg):
+            if cfg is None:
+                if self.rec is None:
+                    self.executor.submit(self._model, "parakeet")
+            else:
+                self.preload(self._offline_kind(cfg))
+        threading.Thread(target=self._run, args=(before, delivered, tag, cfg, rec),
+                         name="murmur-dictation", daemon=True).start()
         return True
 
     def finish(self):
-        """Stops listening and delivers the transcript."""
-        self._stopped_at = time.perf_counter()  # what the wait for the text is counted from
-        self._recording = False
+        self._active.finish()
 
     def cancel(self):
-        """Stops listening and throws the transcript away."""
-        self._cancelled = True
-        self._recording = False
+        self._active.cancel.cancel()
+        self._active.finish()
 
-    def _run(self, before: threading.Event, delivered: threading.Event, tag):
-        live = [True]
-
-        def stop_recording():  # the next dictation may record from here on
-            if live[0]:
-                live[0] = False
-                self._live.release()
-
+    def _run(self, before, delivered, tag, cfg, rec):
+        sink = None
         try:
             try:
-                deliver = self._session(stop_recording, tag)
-            except Exception as e:
-                log.exception("Dictation failed")
-                message = f"Dictation failed: {e}"  # (e itself is gone after the except)
-                deliver = lambda: self.on_error(message)  # noqa: E731
+                sink = self._sink(cfg, rec, tag)
+                rec.capture(self, sink, tail=TAIL_S, stall=MIC_STALL_S,
+                            idle=HANDS_FREE_IDLE_S, maximum=MAX_DICTATION_S)
+            except Exception as exc:
+                log.warning("Recording failed (%s)", type(exc).__name__)
+                if sink and hasattr(sink, "abort"):
+                    sink.abort()
+                deliver = lambda: self.on_error("The microphone is busy or unavailable. Check Settings.")
+            else:
+                deliver = None
             finally:
-                self._recording = self._recording and not live[0]
-                stop_recording()
-            before.wait()  # the dictation before this one goes first
-            deliver()
-        except Exception:
-            log.exception("Couldn't deliver a dictation")
+                self._live.release()
+            if deliver is None:
+                try:
+                    deliver = self._complete(sink, cfg, tag, rec)
+                except Exception as exc:
+                    log.warning("Transcription failed (%s)", type(exc).__name__)
+                    deliver = lambda: self.on_error("Transcription failed. Check the selected speech model.")
+            before.wait()
+            if rec.cancel.cancelled:
+                self.on_dropped()
+            else:
+                deliver()
         finally:
             with self._count_lock:
                 self._in_flight -= 1
@@ -490,70 +586,91 @@ class Dictation:
             except Exception:
                 log.warning("Couldn't close the microphone", exc_info=True)
 
-    def _session(self, stop_recording: Callable[[], None], tag) -> Callable[[], None]:
-        """Records and transcribes one dictation; returns how to deliver it."""
-        session = Session(lambda audio: engine.tokens(self._model(), audio, self.vocab), self.executor)
-        try:
-            chunks = self._open_mic()
-        except Exception as e:
-            log.exception("Couldn't open the microphone")
-            message = f"The microphone is busy or unavailable: {e}"
-            return lambda: self.on_error(message)
+    @staticmethod
+    def _tag_app(tag) -> str | None:
+        return tag.app if isinstance(tag, DictationTag) else (tag if isinstance(tag, str) else None)
 
-        stop_at = None
-        started = heard_at = time.monotonic()
-        stalled = reopened = False
-        while True:
+    @staticmethod
+    def _friendly_app(exe: str | None) -> str | None:
+        if not exe:
+            return None
+        base = exe[:-4] if exe.lower().endswith(".exe") else exe
+        mapping = {
+            "chrome": "Chrome", "msedge": "Edge", "firefox": "Firefox", "brave": "Brave",
+            "code": "VS Code", "cursor": "Cursor", "windsurf": "Windsurf", "devenv": "Visual Studio",
+            "idea64": "IntelliJ", "whatsapp": "WhatsApp", "discord": "Discord", "slack": "Slack",
+            "telegram": "Telegram", "ms-teams": "Teams", "teams": "Teams", "outlook": "Outlook",
+            "winword": "Word", "notion": "Notion", "obsidian": "Obsidian", "notepad": "Notepad",
+            "windowsterminal": "Terminal", "powershell": "PowerShell", "cmd": "Command Prompt",
+        }
+        return mapping.get(base.lower(), base)
+
+    def _sink(self, cfg, rec, tag):
+        if self._use_cloud(cfg):
+            sink = providers.CloudSession(cfg, self.client, self._net_pool, rec.cancel,
+                                          self._local_fallback_transcribe)
+            if isinstance(tag, DictationTag) and not tag.exact:
+                sink.context = tag.context_future
+                sink.on_edit = self.on_voice_edit
+            return sink
+        if self._offline_kind(cfg) == "nemotron":
+            return OnlineSession(self.executor, lambda: engine.NemotronStream(
+                self._model("nemotron"), language=cfg.get("language", "en")))
+        vocab = self.vocab
+        return Session(lambda audio: engine.tokens(self._model("parakeet"), audio, vocab), self.executor)
+
+    def _local_fallback_transcribe(self, audio, cfg):
+        language = cfg.get("language", "en")
+        if self._offline_kind(cfg) == "nemotron" and engine.is_nemotron_installed():
+            raw = self.executor.submit(lambda: engine.transcribe_nemotron(self._model("nemotron"), audio, language)).result()
+            return raw, "Nemotron 3.5"
+        if not engine.is_model_installed() or language in ("hi", "hinglish"):
+            raise FileNotFoundError("No compatible offline speech model installed")
+        vocab = vocabulary.Vocabulary(vocabulary.terms(cfg))
+        if len(audio) <= MAX_OPEN_S * SR:
+            return self.executor.submit(lambda: engine.transcribe(self._model(), audio, vocab)).result(), "Parakeet v2"
+        session = Session(lambda a: engine.tokens(self._model(), a, vocab), self.executor)
+        for start in range(0, len(audio), BLOCK):
+            session.add(audio[start:start + BLOCK])
+        return session.text(), "Parakeet v2"
+
+    def _complete(self, sink, cfg, tag, rec):
+        silent = rec.samples >= SILENT_MIN_S * SR and rec.peak < SILENT_DB
+        if rec.cancel.cancelled or silent or not rec.samples:
+            if hasattr(sink, "abort"):
+                sink.abort()
+            if rec.stalled:
+                return lambda: self.on_error("The microphone isn't sending any sound. Is it still connected?")
+            return self.on_silent if silent else lambda: self.on_error("No audio received")
+        audio_ms = rec.samples * 1000 // SR
+        if isinstance(sink, providers.CloudSession):
+            app = self._tag_app(tag)
             try:
-                session.add(chunks.get(timeout=0.05))
-                heard_at = time.monotonic()
-            except queue.Empty:
-                if self._recording and time.monotonic() - heard_at > MIC_STALL_S:
-                    if reopened:
-                        log.warning("The microphone sent no audio again; giving up")
-                        stalled, self._recording = True, False
-                    else:
-                        log.warning("The microphone stopped sending audio; opening it again")
-                        reopened, heard_at = True, time.monotonic()
-                        try:
-                            self._reopen_mic()
-                        except Exception:
-                            log.warning("Couldn't open the microphone again", exc_info=True)
-            if self._recording and self.hands_free and session.quiet >= HANDS_FREE_IDLE_S * SR:
-                log.info("Hands-free dictation finished after %.0f s without speech", HANDS_FREE_IDLE_S)
-                self._recording = False
-                self.on_auto_stop()
-            if self._recording and session.samples >= MAX_DICTATION_S * SR:
-                log.info("Dictation finished at its longest, %.0f minutes", MAX_DICTATION_S / 60)
-                self._recording = False
-                self.on_auto_stop()
-            if not self._recording and stop_at is None:
-                stop_at = time.monotonic() + TAIL_S
-                stopped_at = self._stopped_at or time.perf_counter()  # (or it stopped by itself)
-                session.stopping()
-            if self._cancelled or (stop_at is not None and time.monotonic() >= stop_at):
-                break
-        cancelled = self._cancelled
-        recorded_s = time.monotonic() - started
-        self._release_mic()
-        if stalled:
-            self.close()  # the next dictation opens it afresh
-        stop_recording()
-        if cancelled:
-            return self.on_dropped
-        while not chunks.empty():
-            session.add(chunks.get_nowait())
-        if session.silent:
-            log.warning("The microphone recorded only silence (loudest frame %.0f dB)", session.loudest)
-            return self.on_silent
-        if not session.samples and (stalled or recorded_s >= MIC_STALL_S):
-            log.warning("The microphone sent no audio in %.1f s", recorded_s)
-            return lambda: self.on_error("The microphone isn't sending any sound. Is it still connected?")
-
-        text = self.tidy(session.text())
-        # From the release: the tail and the wait for a block are part of the wait for the text.
-        latency_ms = int((time.perf_counter() - stopped_at) * 1000)
-        log.info("Transcribed in %d %s; room noise %.0f dB, speech above %.0f dB", len(session.pieces) + 1,
-                 "piece" if not session.pieces else "pieces", session.noise_db, session.voice_db)
-        audio_ms = session.samples * 1000 // SR
-        return lambda: self.on_done(text, audio_ms, latency_ms, tag)
+                result = sink.finish(self._friendly_app(app))
+            except Exception as err:
+                if rec.cancel.cancelled:
+                    return self.on_dropped
+                log.warning("Cloud transcription failed (%s)", type(err).__name__)
+                if (not sink.selection and cfg.get("keep_history") != "off" and
+                        not cfg.get("private_mode") and app != "Murmur"):
+                    if retry_cache.save_segments(sink.segments, audio_ms, app, cfg):
+                        self.on_retry_changed()
+                msg = "Voice edit failed. Selection unchanged." if sink.selection else "Cloud transcription failed."
+                if "getaddrinfo" in str(err).lower():
+                    msg = "No internet connection"
+                if getattr(err, "code", 0) == 429:
+                    msg = "Request limit reached. Try again shortly."
+                return lambda: self.on_error(msg)
+            if isinstance(tag, DictationTag):
+                tag.selected_text = sink.selection
+                tag.replace_selection = result.edit
+        else:
+            raw = sink.text()
+            text = pipeline.process(raw, cfg, cfg.get("language", "en")) if cfg else self.tidy(raw)
+            model = "Nemotron 3.5" if isinstance(sink, OnlineSession) else "Parakeet v2"
+            result = providers.Result(text, "Offline · " + model, "Offline")
+        if isinstance(tag, DictationTag):
+            tag.source_label, tag.short_source = result.label, result.source
+            tag.released = rec.released
+        log.info("%s transcribed %d ms audio", result.label, audio_ms)
+        return lambda: self.on_done(result.text, audio_ms, int((time.perf_counter() - rec.released) * 1000), tag)

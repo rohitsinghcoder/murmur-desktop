@@ -15,6 +15,7 @@ import time
 from concurrent.futures import Future, ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FutureTimeout
 from ctypes import wintypes
+from dataclasses import dataclass
 
 from . import casing, inserter
 
@@ -22,11 +23,25 @@ log = logging.getLogger(__name__)
 
 user32 = ctypes.WinDLL("user32", use_last_error=True)
 user32.GetClassNameW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+user32.GetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int]
+user32.GetWindowLongW.restype = ctypes.c_long
 user32.SendMessageTimeoutW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM,
                                        wintypes.UINT, wintypes.UINT, ctypes.POINTER(ctypes.c_size_t)]
 user32.SendMessageTimeoutW.restype = wintypes.LPARAM
 WM_GETTEXT, WM_GETTEXTLENGTH, EM_GETSEL = 0x0D, 0x0E, 0xB0
 SMTO_ABORTIFHUNG = 0x2
+GWL_STYLE, ES_PASSWORD = -16, 0x0020
+CONTEXT_BEFORE_CHARS = 120
+MAX_SELECTION_CHARS = 2000
+
+
+@dataclass(frozen=True)
+class CaretContext:
+    """Text immediately before the cursor and any highlighted selection (never from passwords)."""
+    before_cursor: str | None = None
+    selected_text: str | None = None
+    blocked: bool = False
+    field: tuple | None = None
 
 # No space after these: the dictation continues what they open.
 OPENERS = "([{<“‘«¿¡/@#$—-"
@@ -101,6 +116,14 @@ class CaretReader:
         self._pending = self._executor.submit(self._read)
         return self._pending
 
+    def start_context(self, target=None, include_text=True) -> Future | None:
+        """Reads up to 120 chars before cursor + highlighted selection (for Cloud AI & Voice-Edit).
+        Returns None if an earlier UIA read is still stuck."""
+        if self._pending is not None and not self._pending.done():
+            return None
+        self._pending = self._executor.submit(self._read_context, target, include_text)
+        return self._pending
+
     def run(self, job) -> Future:
         """Runs job(uia, mod) on this thread, after any read before it (fixes.py reads there too).
         `uia` is None if UI Automation is unavailable."""
@@ -138,8 +161,131 @@ class CaretReader:
         focus = inserter.focus_window()
         before = edit_before_caret(focus[1]) if focus else None
         if before is None and self._uia is not None:
-            before = before_caret(self._uia, self._mod, self._uia.GetFocusedElement())
+            element = self._uia.GetFocusedElement()
+            if element and not element.CurrentIsPassword:
+                before = before_caret(self._uia, self._mod, element)
         return before
+
+    def _read_context(self, target=None, include_text=True) -> CaretContext:
+        if target and target != inserter.destination():
+            return CaretContext(blocked=True)
+        if inserter.foreground_pid() == os.getpid():
+            return CaretContext()
+        focus = inserter.focus_window()
+        ctx = edit_context(focus[1]) if focus and include_text else None
+        if ctx is None and self._uia is not None:
+            element = self._uia.GetFocusedElement()
+            if element:
+                if element.CurrentIsPassword:
+                    return CaretContext(blocked=True)
+                try:
+                    field = tuple(element.GetRuntimeId())
+                except Exception:
+                    field = None
+                data = uia_context(self._uia, self._mod, element) if include_text else None
+                data = data or CaretContext()
+                ctx = CaretContext(data.before_cursor, data.selected_text, data.blocked, field)
+        if target and target != inserter.destination():
+            return CaretContext(blocked=True)
+        return ctx or CaretContext()
+
+    def matches(self, tag):
+        if tag.target is None or inserter.destination() != tag.target:
+            return False
+        original = self.result(tag.context_future, time.monotonic())
+        if tag.context_future and original is None and not tag.context_future.done():
+            return False
+        if original and original.blocked:
+            return False
+        if original and original.selected_text and not tag.replace_selection:
+            return False
+        if tag.replace_selection or (original and original.field):
+            current = self.result(self.start_context(tag.target, tag.replace_selection), time.monotonic())
+            if not current or current.blocked or not original or current.field != original.field:
+                return False
+            if tag.replace_selection and current.selected_text != tag.selected_text:
+                return False
+        return True
+
+
+def uia_context(uia, mod, element, before_count=CONTEXT_BEFORE_CHARS, max_sel=MAX_SELECTION_CHARS) -> CaretContext | None:
+    """Reads up to `before_count` chars before the caret/selection and any highlighted selection
+    from a UI Automation element. Returns empty context for password fields."""
+    if element is None:
+        return None
+    try:
+        if element.CurrentIsPassword:
+            return CaretContext(blocked=True)
+    except Exception:
+        return CaretContext(blocked=True)
+    pattern = element.GetCurrentPattern(mod.UIA_TextPatternId)
+    if not pattern:
+        return None
+    rng = None
+    selected: str | None = None
+    selection = pattern.QueryInterface(mod.IUIAutomationTextPattern).GetSelection()
+    if selection and selection.Length:
+        rng = selection.GetElement(0)
+        try:
+            raw_sel = rng.GetText(max_sel + 1)
+            if raw_sel and len(raw_sel) > max_sel:
+                return CaretContext(blocked=True)
+            if raw_sel and raw_sel.strip():
+                selected = raw_sel
+        except Exception:
+            return CaretContext(blocked=True)
+    else:
+        pattern2 = element.GetCurrentPattern(mod.UIA_TextPattern2Id)
+        if pattern2:
+            _, rng = pattern2.QueryInterface(mod.IUIAutomationTextPattern2).GetCaretRange()
+    if not rng:
+        return CaretContext(selected_text=selected)
+    before: str | None = None
+    try:
+        r = rng.Clone()
+        r.MoveEndpointByRange(mod.TextPatternRangeEndpoint_End, r, mod.TextPatternRangeEndpoint_Start)
+        r.MoveEndpointByUnit(mod.TextPatternRangeEndpoint_Start, mod.TextUnit_Character, -before_count)
+        raw_before = r.GetText(before_count + 1)[-before_count:]
+        before = raw_before if raw_before and raw_before.strip() else None
+    except Exception:
+        before = None
+    return CaretContext(before_cursor=before, selected_text=selected)
+
+
+def edit_context(hwnd, before_count=CONTEXT_BEFORE_CHARS, max_sel=MAX_SELECTION_CHARS) -> CaretContext | None:
+    """Reads before-cursor context and highlighted selection from a classic Win32 Edit control."""
+    name = ctypes.create_unicode_buffer(32)
+    if not hwnd or not user32.GetClassNameW(hwnd, name, 32) or name.value.lower() != "edit":
+        return None
+    if user32.GetWindowLongW(hwnd, GWL_STYLE) & ES_PASSWORD:
+        return CaretContext(blocked=True)
+
+    def send(msg, wparam=0, lparam=0) -> int | None:
+        result = ctypes.c_size_t()
+        if not user32.SendMessageTimeoutW(hwnd, msg, wparam, lparam, SMTO_ABORTIFHUNG, 100, ctypes.byref(result)):
+            return None
+        return result.value
+
+    length, sel = send(WM_GETTEXTLENGTH), send(EM_GETSEL)
+    if length is None or sel is None or length > 0xFFFF:
+        return None
+    lo, hi = sel & 0xFFFF, (sel >> 16) & 0xFFFF
+    start, end = min(lo, hi), max(lo, hi)
+    if end - start > max_sel:
+        return CaretContext(blocked=True)
+    read_len = min(length, max(start, end))
+    buf = ctypes.create_unicode_buffer(read_len + 1)
+    if read_len and not send(WM_GETTEXT, read_len + 1, ctypes.addressof(buf)):
+        return None
+    text = buf.value
+    raw_before = text[max(0, start - before_count):start]
+    before = raw_before if raw_before and raw_before.strip() else None
+    selected = None
+    if end > start:
+        raw_sel = text[start:end]
+        if raw_sel.strip() and len(raw_sel) <= max_sel:
+            selected = raw_sel
+    return CaretContext(before_cursor=before, selected_text=selected)
 
 
 def before_caret(uia, mod, element, count=2) -> str | None:
@@ -170,6 +316,8 @@ def edit_before_caret(hwnd, count=2) -> str | None:
     """The same for classic Win32 Edit controls, which UI Automation shows without a text pattern."""
     name = ctypes.create_unicode_buffer(32)
     if not hwnd or not user32.GetClassNameW(hwnd, name, 32) or name.value.lower() != "edit":
+        return None
+    if user32.GetWindowLongW(hwnd, GWL_STYLE) & ES_PASSWORD:
         return None
 
     def send(msg, wparam=0, lparam=0) -> int | None:

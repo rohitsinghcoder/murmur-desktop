@@ -16,18 +16,21 @@ from PySide6.QtWebEngineCore import QWebEnginePage, QWebEngineProfile
 from PySide6.QtWebEngineWidgets import QWebEngineView
 from PySide6.QtWidgets import QFileDialog, QVBoxLayout, QWidget
 
-from .. import engine, history, learn, logfile, mics, settings, startup
+from .. import engine, gemini, providers, groq_client, history, learn, logfile, mics, retry_cache, secrets, settings, startup
 from .. import hotkey as hk
 from . import frame, style
 
 WEB = Path(__file__).resolve().parent / "web"
-VERSION = "0.3.0"
+VERSION = "0.4.0"
 REPO = "https://github.com/rohitsinghcoder/murmur-desktop"
 # Pages the window may open in the browser, by name (Bridge.openLink).
 LINKS = {
     "repo": REPO,
     "releases": f"{REPO}/releases",
     "android": "https://github.com/rohitsinghcoder/Murmur",
+    "groq": "https://console.groq.com/keys",
+    "gemini": "https://aistudio.google.com/apikey",
+    "googleQuota": "https://aistudio.google.com/rate-limit",
 }
 DEFAULT_HOTKEY = settings.DEFAULTS["hotkey"]
 # A dictation's history update waits until the bar's check mark has played (pill.TICK_MS):
@@ -45,9 +48,14 @@ class Bridge(QObject):
     speedResult = Signal(str)
     startupChanged = Signal(str)  # an error message, or "" when it worked
     micLevel = Signal(float)  # 0..1, while the mic check on Home runs
-    pageThemed = Signal()  # the page is halfway into a new theme; MainWindow's frame follows
+    pageThemed = Signal()  # the page applied the new theme, so the frame can follow
     maximizedChanged = Signal(bool)  # for the page's maximise/restore button
     windowAction = Signal(str)  # the page's window buttons: minimize, maximize, close
+    geminiTestResult = Signal(str)
+    groqTestResult = Signal(str)  # JSON {ok, message}
+    retryResult = Signal(str)  # JSON {ok, message}
+    modelProgress = Signal(str)  # JSON {model, stage, percent}
+    modelDownloadDone = Signal(str)  # JSON {model, ok, message}
 
     def __init__(self, app):
         super().__init__()
@@ -63,6 +71,11 @@ class Bridge(QObject):
             (app.speed_result, self.speedResult),
             (app.theme_changed, lambda _: self.stateChanged.emit()),
             (app.paused_changed, lambda _: self.stateChanged.emit()),
+            (app.gemini_test_result, lambda ok, msg: self.geminiTestResult.emit(json.dumps({"ok": ok, "message": msg}))),
+            (app.groq_test_result, lambda ok, msg: self.groqTestResult.emit(json.dumps({"ok": ok, "message": msg}))),
+            (app.retry_result, lambda ok, msg: self.retryResult.emit(json.dumps({"ok": ok, "message": msg}))),
+            (app.model_progress, lambda k, st, pct: self.modelProgress.emit(json.dumps({"model": k, "stage": st, "percent": pct}))),
+            (app.model_download_done, lambda k, ok, msg: self.modelDownloadDone.emit(json.dumps({"model": k, "ok": ok, "message": msg}))),
         ]
         for signal, slot in self._links:
             signal.connect(slot)
@@ -85,6 +98,10 @@ class Bridge(QObject):
     @Slot(result=str)
     def state(self) -> str:
         a = self.app
+        raw_key = secrets.get_groq_api_key()
+        google = secrets.get_gemini_api_key()
+        gc = gemini.default_client
+        q = groq_client.default_client.quota
         return json.dumps({
             "hotkey": [hk.label(k) for k in a.hotkey],
             "hotkeyText": hk.describe(a.hotkey),
@@ -92,7 +109,24 @@ class Bridge(QObject):
             "status": a.status,
             "statusText": a.status_text,
             "version": VERSION,
-            "model": engine.MODEL_LABEL,
+            "model": a.active_model_label(),
+            "offlineModelLabel": a.offline_model_label(),
+            "cloudActive": a.use_cloud(),
+            "route": providers.route(a._dictation_config()),
+            "geminiKey": bool(google),
+            "geminiUsage": {"requests": gc.requests, "streams": gc.streams, "cooldown": gc.cooldown(),
+                            "liveCooldown": gc.cooldown(gemini.LIVE)},
+            "hasCloudKey": bool(raw_key),
+            "maskedKey": secrets.mask_api_key(raw_key),
+            "quota": {"stt": q.stt_remaining, "llm": q.llm_remaining},
+            "lastSource": a.last_source,
+            "pendingRetryMs": None if a.settings["private_mode"] else retry_cache.pending_audio_ms(),
+            "models": {
+                "parakeet": engine.is_model_installed(),
+                "nemotron": engine.is_nemotron_installed(),
+                "loaded": engine.loaded_kind(),
+                "downloading": a.downloading_model,
+            },
             "loadSecs": a.load_secs,
             "lastLatencyMs": a.last_latency_ms,
             "dataDir": str(history.DIR),
@@ -229,6 +263,34 @@ class Bridge(QObject):
         if name in LINKS:
             QDesktopServices.openUrl(QUrl(LINKS[name]))
 
+    @Slot(str)
+    def setGeminiApiKey(self, key: str):
+        self.app.set_gemini_api_key(key)
+
+    @Slot(str)
+    def testGeminiApiKey(self, candidate: str):
+        self.app.test_gemini_api_key(candidate)
+
+    @Slot(str)
+    def setGroqApiKey(self, key: str):
+        self.app.set_groq_api_key(key)
+
+    @Slot(str)
+    def testGroqApiKey(self, candidate: str):
+        self.app.test_groq_api_key(candidate)
+
+    @Slot()
+    def retryFailed(self):
+        self.app.retry_failed()
+
+    @Slot()
+    def dismissRetry(self):
+        self.app.dismiss_retry()
+
+    @Slot(str)
+    def downloadModel(self, model_key: str):
+        self.app.download_model(model_key)
+
     def _recorded(self, vks):
         if not vks:
             self.hotkeyRecorded.emit(json.dumps({"cancelled": True}))
@@ -265,9 +327,10 @@ class MainWindow(QWidget):
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         self.view = QWebEngineView(self)
-        # Off the record: no cache or cookies written to disk. Created after the view, so the
-        # page (owned by the view) is destroyed before its profile.
+        # Off the record: no disk cache or cookies ever written to C:\.
         self.profile = QWebEngineProfile(self)
+        self.profile.setHttpCacheType(QWebEngineProfile.MemoryHttpCache)
+        self.profile.setPersistentCookiesPolicy(QWebEngineProfile.NoPersistentCookies)
         page = _Page(self.profile, self.view)
         self.view.setPage(page)
         # Chromium's menu, for Cut, Copy and Paste in text fields: the page turns it off
@@ -280,10 +343,8 @@ class MainWindow(QWidget):
         # The theme rides in the URL so the first frame is already in it (no flash).
         url = QUrl.fromLocalFile(str(WEB / "index.html"))
         url.setQuery(f"theme={app.theme}")
-        # The page draws the title bar itself (see frame.py), so a theme switch changes the whole
-        # window at once. The page crossfades and says when it's halfway (Bridge.themeShown);
-        # the frame's own bits (the border's dark mode, the fill behind the page) follow then.
-        # The timer covers a page that can't say.
+        # The page draws the title bar. Match the native border and fill when the
+        # page applies its theme, with a fallback for an unresponsive web view.
         self._frame_timer = QTimer(self, singleShot=True, interval=1000, timeout=self._apply_frame)
         self._on_theme = lambda _: self._frame_timer.start()
         app.theme_changed.connect(self._on_theme)

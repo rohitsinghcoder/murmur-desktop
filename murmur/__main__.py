@@ -23,8 +23,8 @@ from PySide6.QtGui import QAction, QFont
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 
-from . import (dictation, engine, fixes, history, hotkey, inserter, learn, logfile, pipeline,
-               settings, sounds, spacing, vocabulary)
+from . import (dictation, engine, fixes, gemini, groq_client, providers, history, hotkey, inserter, learn, logfile,
+               model_download, pipeline, retry_cache, secrets, settings, sounds, spacing, vocabulary)
 from .pill import Pill
 from .ui import style
 from .ui.window import MainWindow  # imports Qt WebEngine, which must happen before QApplication
@@ -59,6 +59,13 @@ class App(QObject):
     auto_stopped = Signal()
     hotkey_recorded = Signal(object)
     speed_result = Signal(str)
+    voice_edit_changed = Signal(bool)
+    groq_test_result = Signal(bool, str)
+    gemini_test_result = Signal(bool, str)
+    refresh_engine = Signal()
+    retry_result = Signal(bool, str)
+    model_progress = Signal(str, str, int)
+    model_download_done = Signal(str, bool, str)
     # For the window.
     status_changed = Signal()
     history_changed = Signal()
@@ -80,6 +87,9 @@ class App(QObject):
         self.status, self.status_text = "loading", "Loading speech model…"
         self.load_secs: float | None = None
         self.last_latency_ms: int | None = None
+        self.last_source: str | None = None
+        self.downloading_model: str | None = None
+        self._reloading_local = False
         self.dictation: dictation.Dictation | None = None
         # Dictations finished while the next one was being recorded: they go in when it stops,
         # not while the hotkey is held. Each is called with quiet=True to leave the bar alone.
@@ -89,7 +99,9 @@ class App(QObject):
         self._told_about_tray = False
         # For a space between dictations: what's before the caret, or else where the last one went.
         self.caret = spacing.CaretReader()
-        self._caret_read = (None, 0.0)  # (read in progress, when it started)
+        self._capture_tag = None
+        self.refresh_engine.connect(self.sync_engine)
+        self._retrying = False
         self.last_insert = spacing.LastInsert()
         # Watches the last dictation for words the user fixes, to learn them (with "learn_fixes").
         self.fixes = fixes.Watcher(self.caret, self.fix_found.emit)
@@ -147,6 +159,8 @@ class App(QObject):
         self.silent.connect(self.on_silent)
         self.auto_stopped.connect(self.on_click_stop)  # as if ■ was clicked
         self.fix_found.connect(self._learn)
+        self.voice_edit_changed.connect(self.pill.set_voice_edit)
+        groq_client.default_client.on_quota(lambda _: self.status_changed.emit())
 
         # Hook callbacks must return fast, so they only post to the UI thread.
         self.keys = hotkey.HoldToTalk(
@@ -158,27 +172,127 @@ class App(QObject):
                                    error=True, ms=10000, action="Open log", on_click=self.open_log)
         threading.Thread(target=self.load, daemon=True).start()
 
-    # Loading.
+    # Loading & engine mode.
+
+    def use_cloud(self) -> bool:
+        return providers.route(self._dictation_config()) != "offline"
+
+    def _dictation_config(self) -> dict:
+        if self.settings.get("private_mode") or self.settings["engine_mode"] == "offline":
+            return dict(self.settings)
+        return {**self.settings, "api_key": secrets.get_groq_api_key(), "gemini_key": secrets.get_gemini_api_key()}
+
+    def _make_dictation(self, rec, kind: str | None) -> dictation.Dictation:
+        d = dictation.Dictation(
+            rec, on_levels=self.levels.emit, on_done=self.done.emit, on_error=self.error.emit,
+            on_silent=self.silent.emit, on_auto_stop=self.auto_stopped.emit,
+            tidy=lambda text: pipeline.process(text, self.settings, language=self.settings.get("language", "en")),
+            mic=self.settings["microphone"],
+            vocab=vocabulary.Vocabulary(vocabulary.terms(self.settings)),
+            get_config=self._dictation_config,
+            on_voice_edit=self.voice_edit_changed.emit,
+            on_retry_changed=self.status_changed.emit,
+        )
+        d._rec_kind = kind
+        return d
+
+    def active_model_label(self) -> str:
+        if self.use_cloud():
+            provider = providers.route(self._dictation_config())
+            if provider in ("live", "gemini"):
+                name = "Gemini Live 1" if provider == "live" else "Gemini Transcribe 1"
+                return name + (" · Smart" if providers.use_smart(self.settings) else " · Verbatim")
+            stt = "Turbo" if self.settings.get("cloud_model") == "fast" else "Whisper v3"
+            style_name = self.settings.get("cleanup_style", "smart")
+            if style_name == "exact":
+                return f"Groq {stt} (Exact)"
+            return f"Groq {stt} + {style_name.title()} AI (Qwen 3.8 27B)"
+        kind = engine.resolve_offline_model(self.settings.get("offline_model", "auto"),
+                                            self.settings.get("language", "en"))
+        return engine.label_for(kind)
+
+    def offline_model_label(self) -> str:
+        kind = engine.resolve_offline_model(self.settings.get("offline_model", "auto"),
+                                            self.settings.get("language", "en"))
+        return engine.label_for(kind)
 
     def load(self):
         t0 = time.perf_counter()
+        if self.use_cloud():
+            # Instant 0 ms Ready in Hybrid Cloud mode; pre-warm TLS in parallel.
+            self.dictation = self._make_dictation(None, None)
+            if providers.route(self._dictation_config()) == "groq":
+                threading.Thread(target=groq_client.default_client.warm_up,
+                                 args=(secrets.get_groq_api_key(),), daemon=True).start()
+            log.info("Ready instantly in Hybrid Cloud mode")
+            self.loaded.emit(0.0)
+            return
         try:
-            rec = engine.load()
-            # Warm-up, so the first real dictation isn't slower.
-            engine.transcribe(rec, np.zeros(engine.SAMPLE_RATE, dtype=np.float32))
-            log.info("Speech model loaded in %.1f s", time.perf_counter() - t0)
-            self.dictation = dictation.Dictation(
-                rec, on_levels=self.levels.emit, on_done=self.done.emit, on_error=self.error.emit,
-                on_silent=self.silent.emit, on_auto_stop=self.auto_stopped.emit,
-                tidy=lambda text: pipeline.process(text, self.settings),
-                mic=self.settings["microphone"],
-                vocab=vocabulary.Vocabulary(vocabulary.terms(self.settings)),
-            )
+            kind = engine.resolve_offline_model(self.settings.get("offline_model", "auto"),
+                                                self.settings.get("language", "en"))
+            if kind == "nemotron":
+                rec = engine.load_nemotron()
+                engine.transcribe_nemotron(rec, np.zeros(engine.SAMPLE_RATE, dtype=np.float32), "en")
+            else:
+                rec = engine.load()
+                # Warm-up, so the first real dictation isn't slower.
+                engine.transcribe(rec, np.zeros(engine.SAMPLE_RATE, dtype=np.float32))
+            log.info("Speech model (%s) loaded in %.1f s", kind, time.perf_counter() - t0)
+            self.dictation = self._make_dictation(rec, kind)
         except Exception as e:
             log.exception("Couldn't load the speech model")
             self.load_failed.emit(str(e))
             return
         self.loaded.emit(time.perf_counter() - t0)
+
+    def sync_engine(self):
+        """Reconciles loaded engine state when Mode, API Key, Language, or Offline Model changes."""
+        if self.use_cloud():
+            if self.dictation is None:
+                self.dictation = self._make_dictation(None, None)
+            if providers.route(self._dictation_config()) == "groq":
+                threading.Thread(target=groq_client.default_client.warm_up,
+                                 args=(secrets.get_groq_api_key(),), daemon=True).start()
+            if self.status != "ready":
+                self._set_status("ready", "Ready")
+                self._update_tray()
+                self.pill.ready(self._hint())
+            else:
+                self.status_changed.emit()
+            return
+        # Offline mode (or Hybrid without a Groq API key): ensure the chosen local model is ready.
+        want = engine.resolve_offline_model(self.settings.get("offline_model", "auto"),
+                                            self.settings.get("language", "en"))
+        if self.dictation is not None and self.dictation.loaded and self.dictation.loaded_kind == want:
+            if self.status != "ready":
+                self._set_status("ready", "Ready")
+                self._update_tray()
+                self.pill.ready(self._hint())
+            else:
+                self.status_changed.emit()
+            return
+        if self._reloading_local:
+            return
+        if self.dictation and self.dictation.busy:
+            return
+        self._reloading_local = True
+        self._set_status("loading", "Loading speech model…")
+        self._update_tray()
+
+        def _load_bg():
+            t0 = time.perf_counter()
+            try:
+                if self.dictation is None:
+                    self.dictation = self._make_dictation(None, None)
+                self.dictation.executor.submit(self.dictation._model, want).result()
+                self.loaded.emit(time.perf_counter() - t0)
+            except Exception as e:
+                log.exception("Couldn't load the offline speech model")
+                self.load_failed.emit(str(e))
+            finally:
+                self._reloading_local = False
+
+        threading.Thread(target=_load_bg, daemon=True).start()
 
     def _hint(self) -> str:
         if self.paused:
@@ -191,7 +305,7 @@ class App(QObject):
         self.status_changed.emit()
 
     def on_loaded(self, secs: float):
-        self.load_secs = secs
+        self.load_secs = secs if secs > 0 else None
         self._set_status("ready", "Ready")
         self._update_tray()
         self.pill.ready(self._hint())
@@ -211,11 +325,22 @@ class App(QObject):
             self.pill.show_message("Murmur is paused.", ms=4000, action="Resume",
                                    on_click=lambda: self.set_paused(False))
             return False
-        if self.dictation is None:
+        if self.dictation is None or self._reloading_local:
             self.pill.show_message("Still loading the speech model…", ms=1500)
             return False
-        if self.testing_speed or not self.dictation.listen(hands_free, tag=inserter.foreground_app()):
+        target = inserter.destination()
+        app_name = inserter.foreground_app()
+        if not self.use_cloud() and self.settings["language"] in ("hi", "hinglish") and (
+                engine.resolve_offline_model(self.settings["offline_model"], self.settings["language"]) != "nemotron"
+                or not engine.is_nemotron_installed()):
+            self.pill.show_message("Hindi needs Nemotron or a cloud key.", error=True, ms=5000)
             return False
+        include_text = self.use_cloud() and self.settings["cleanup_style"] != "exact"
+        ctx_future = self.caret.start_context(target, include_text) if target else None
+        tag = dictation.DictationTag(app=app_name, context_future=ctx_future, target=target)
+        if self.testing_speed or not self.dictation.listen(hands_free, tag=tag):
+            return False
+        self._capture_tag = tag
         self.fixes.finish()  # its last look at the previous dictation, before this one is pasted
         self.pill.recording(hands_free)
         self.sounds.start()
@@ -248,13 +373,15 @@ class App(QObject):
             if self._backlog:
                 # Ones that finished meanwhile go in first. This one's space is then judged from
                 # them (LastInsert): the app may not show their paste yet.
-                self._caret_read = (None, 0.0)
                 self._flush_backlog(quiet=True)
-            else:
+            elif (self._capture_tag and not self._capture_tag.private and not self._capture_tag.exact
+                  and self._capture_tag.target == inserter.destination()):
                 # Asks the app what's before the caret while the transcription is finished.
-                self._caret_read = (self.caret.start(), time.monotonic())
+                self._capture_tag.caret = (self.caret.start(), time.monotonic())
+            self._capture_tag = None
 
     def on_cancel(self):
+        self._capture_tag = None
         if self.dictation:
             self.dictation.cancel()
         if self.pill.state in ("record", "handsfree", "process"):
@@ -282,35 +409,63 @@ class App(QObject):
         self.keys.reset()
         self.on_cancel()
 
-    def on_done(self, text: str, audio_ms: int, latency_ms: int, app):
-        if not self._held_back(lambda quiet: self._deliver(text, audio_ms, latency_ms, app, quiet)):
-            self._deliver(text, audio_ms, latency_ms, app, quiet=False)
+    def on_done(self, text: str, audio_ms: int, latency_ms: int, tag):
+        if not self._held_back(lambda quiet: self._deliver(text, audio_ms, latency_ms, tag, quiet)):
+            self._deliver(text, audio_ms, latency_ms, tag, quiet=False)
 
-    def _deliver(self, text: str, audio_ms: int, latency_ms: int, app, quiet: bool):
+    def _deliver(self, text: str, audio_ms: int, latency_ms: int, tag, quiet: bool):
         """Types a finished dictation. `quiet`: the bar shows another one, so it's left alone."""
         if not quiet:
             self.pill.rest()
         self.last_latency_ms = latency_ms
+        if isinstance(tag, dictation.DictationTag):
+            app = tag.app
+            source_label = tag.source_label
+            short_source = tag.short_source or None
+            replace_selection = tag.replace_selection
+        else:
+            app = tag
+            source_label = ""
+            short_source = None
+            replace_selection = False
+        if source_label:
+            self.last_source = source_label
         if text.strip() or "\n" in text:  # just "\n" is "new line" said on its own
-            read, self._caret_read = self._caret_read, (None, 0.0)
-            how, text = self._insert(text, *read, quiet=quiet)
-            # Lengths and timings only: never what was said.
-            log.info("Dictated %d chars (%d ms audio, ready in %d ms) into %s by %s",
-                     len(text), audio_ms, latency_ms, app, how)
-            history.add(text, audio_ms, app)
-            self.history_changed.emit()
+            if not isinstance(tag, dictation.DictationTag):
+                tag = dictation.DictationTag(app=app, target=inserter.destination())
+            how = "held"
+            if self.caret.matches(tag):
+                how, text = self._insert(text, *tag.caret, quiet=quiet, replace_selection=replace_selection, tag=tag)
+            if how == "held":
+                # Never redirect an old dictation to the newly focused field or overwrite its clipboard.
+                def copy_held():
+                    ok = inserter.copy(text, history=False)
+                    self.pill.show_message("Copied" if ok else "Clipboard unavailable", error=not ok, ms=2000)
+                self.pill.show_message("Text held safely", ms=15000, action="Copy", on_click=copy_held)
+            if tag.released:
+                self.last_latency_ms = int((time.perf_counter() - tag.released) * 1000)
+            log.info("Delivered %d ms audio in %d ms by %s", audio_ms, self.last_latency_ms, how)
+            if tag.save_history and not self.settings["private_mode"]:
+                history.add(text, audio_ms, app, source=short_source)
+                self.history_changed.emit()
         elif audio_ms >= NOTHING_HEARD_MIN_MS and not quiet:
             self.pill.show_message("Didn't catch that", ms=1800)
         self.status_changed.emit()
 
-    def _insert(self, text: str, read, read_started: float, quiet=False) -> tuple[str, str]:
+    def _insert(self, text: str, read, read_started: float, *, tag, quiet=False, replace_selection=False) -> tuple[str, str]:
         """Types text into the focused app, after a space if it would run into what's there, and
-        without the capital if it carries on a sentence. Returns how, and the text as typed."""
+        without the capital if it carries on a sentence. When replacing a Voice-Edit selection,
+        pastes directly over the selection with no leading space or fix-watching."""
         window = inserter.focus_window()
-        before = self.caret.result(read, read_started)
-        follows = self.last_insert.follows(window, self.keys.typed_at, time.monotonic())
-        text, space = spacing.fit(text, before, follows, self.settings["snippets"], vocabulary.terms(self.settings))
-        how = inserter.paste(text, space_before=space)
+        if replace_selection or tag.exact or tag.private:
+            space = False
+        else:
+            before = self.caret.result(read, read_started)
+            follows = self.last_insert.follows(window, self.keys.typed_at, time.monotonic())
+            text, space = spacing.fit(text, before, follows, self.settings["snippets"], vocabulary.terms(self.settings))
+        how = inserter.paste(text, space_before=space, target=tag.target)
+        if how == "held":
+            return how, text
         if how == "copy":
             if not quiet:
                 self.pill.show_message("Can't type into apps run as administrator. Copied instead.", ms=5000)
@@ -318,13 +473,15 @@ class App(QObject):
             self.last_insert.record(window, time.monotonic())
             if not quiet:
                 self.pill.done()
-            if window and self.settings["learn_fixes"]:
+            if window and tag.learn and not replace_selection and self.settings["learn_fixes"]:
                 QTimer.singleShot(250, lambda: self._watch_fixes(text, window[0]))
         return how + (" after a space" if space else ""), text
 
     # Learning from the user's fixes (fixes.py, learn.py).
 
     def _watch_fixes(self, text: str, window: int):
+        if self.settings["private_mode"]:
+            return
         self.fixes.finish()
         self.fixes.start(text, window)
         self._fixes_timer.start()
@@ -343,7 +500,7 @@ class App(QObject):
 
     def _learn(self, fix):
         """A word the user fixed by hand: written their way from now on (learn.learning)."""
-        if not self.settings["learn_fixes"]:
+        if self.settings["private_mode"] or not self.settings["learn_fixes"]:
             return
         change = learn.learning(self.settings, fix)
         settings.save(self.settings)  # what learn.learning remembered, even if nothing changes
@@ -400,11 +557,113 @@ class App(QObject):
         if not settings.valid(key, value):
             log.warning("Ignored an invalid value for the %s setting", key)
             return False
+        if key == "private_mode" and (self._retrying or (self.dictation and self.dictation.busy)):
+            return False
         self.settings[key] = value
+        if key == "private_mode" and value:
+            self._fixes_timer.stop()
+            self.fixes.finish()
         settings.save(self.settings)
         self.apply_settings()
-        self.status_changed.emit()
+        if key in ("engine_mode", "offline_model", "language", "private_mode", "provider", "cleanup_style"):
+            self.sync_engine()
+        else:
+            self.status_changed.emit()
         return True
+
+    def set_gemini_api_key(self, key: str):
+        secrets.set_gemini_api_key(key)
+        gemini.default_client.reset()
+        self.sync_engine()
+        self.status_changed.emit()
+
+    def test_gemini_api_key(self, candidate: str):
+        if self.settings["private_mode"]:
+            self.gemini_test_result.emit(False, "Private mode is on.")
+            return
+        key = candidate.strip() if candidate != "__stored__" else secrets.get_gemini_api_key()
+
+        def run():
+            self.gemini_test_result.emit(*gemini.default_client.test_connection(key))
+
+        threading.Thread(target=run, daemon=True).start()
+
+    def set_groq_api_key(self, key: str):
+        secrets.set_groq_api_key(key)
+        groq_client.default_client.clear_cooldowns()
+        self.sync_engine()
+        self.status_changed.emit()
+
+    def test_groq_api_key(self, candidate: str):
+        if self.settings["private_mode"]:
+            self.groq_test_result.emit(False, "Private mode is on.")
+            return
+        key = candidate.strip() if candidate and candidate.strip() != "__stored__" else secrets.get_groq_api_key()
+
+        def run():
+            ok, msg = groq_client.default_client.test_connection(key)
+            self.groq_test_result.emit(ok, msg)
+
+        threading.Thread(target=run, daemon=True).start()
+
+    def retry_failed(self):
+        if self.settings["private_mode"] or self._retrying:
+            self.retry_result.emit(False, "Recovery unavailable right now")
+            return
+        self._retrying = True
+        cfg = self._dictation_config()
+
+        def run():
+            try:
+                offline = self.dictation._local_fallback_transcribe if self.dictation else None
+                text, audio_ms, app_name, source = retry_cache.retry(
+                    cfg, cfg.get("api_key", ""),
+                    transcribe_offline=(lambda a, lang: offline(a, {**cfg, "language": lang})[0]) if offline else None,
+                    deliver=lambda text: inserter.copy(text, history=False),
+                )
+                history.add(text, audio_ms, app_name, source=source)
+                self.history_changed.emit()
+                self.status_changed.emit()
+                self.retry_result.emit(True, "Recovered and copied to clipboard")
+            except Exception:
+                self.retry_result.emit(False, "Couldn’t recover the recording. Check the engine or clipboard.")
+            finally:
+                self._retrying = False
+
+        threading.Thread(target=run, daemon=True).start()
+
+    def dismiss_retry(self):
+        retry_cache.dismiss()
+        self.status_changed.emit()
+
+    def download_model(self, model_key: str):
+        if self.downloading_model is not None:
+            return
+        try:
+            spec = model_download.resolve_spec(model_key)
+        except ValueError as e:
+            self.model_download_done.emit(model_key, False, str(e))
+            return
+        self.downloading_model = spec.key
+        self.status_changed.emit()
+
+        def run():
+            try:
+                model_download.download_model(
+                    spec.key,
+                    on_progress=lambda stage, pct: self.model_progress.emit(spec.key, stage, pct),
+                )
+                self.downloading_model = None
+                self.refresh_engine.emit()
+                self.status_changed.emit()
+                self.model_download_done.emit(spec.key, True, f"{spec.label} is ready")
+            except Exception as e:
+                log.exception("Couldn't download %s", spec.key)
+                self.downloading_model = None
+                self.status_changed.emit()
+                self.model_download_done.emit(spec.key, False, str(e))
+
+        threading.Thread(target=run, daemon=True).start()
 
     def apply_settings(self):
         """Hands the settings to the parts that use them: at start and after every change."""
@@ -455,13 +714,22 @@ class App(QObject):
         def run():
             import soundfile as sf
             wav = engine.MODEL_DIR / "test_wavs" / "0.wav"
+            if not wav.exists():
+                wav = engine.NEMOTRON_DIR / "test_wavs" / "0.wav"
             try:
+                if not engine.any_local_model_installed():
+                    raise FileNotFoundError("No offline speech model installed yet")
+                if not wav.exists():
+                    raise FileNotFoundError("Sample recording not found in models/")
                 audio, _ = sf.read(wav, dtype="float32")
+                lang = self.settings.get("language", "en")
+                kind = engine.resolve_offline_model(self.settings.get("offline_model", "auto"), lang)
                 t0 = time.perf_counter()
-                self.dictation.transcribe(audio)
+                self.dictation.transcribe(audio, language=lang)
                 took = time.perf_counter() - t0
                 secs = len(audio) / engine.SAMPLE_RATE
-                self.speed_result.emit(f"{secs / took:.0f}× faster than real time: {secs:.1f} s of "
+                name = "Nemotron 3.5" if kind == "nemotron" else "Parakeet v2"
+                self.speed_result.emit(f"{secs / took:.0f}× faster than real time on {name}: {secs:.1f} s of "
                                        f"speech transcribed in {took * 1000:.0f} ms.")
             except Exception as e:
                 self.speed_result.emit(f"The speed test failed: {e}")
@@ -549,8 +817,17 @@ class App(QObject):
             if inserter.copy(text, history=False):
                 self.pill.show_message("Couldn't get back to the app. Copied instead.", ms=3000)
             return
-        QTimer.singleShot(150, lambda: log.info("Pasted the last dictation again by %s",
-                                                self._insert(text, self.caret.start(), time.monotonic())[0]))
+        target = inserter.destination()
+        tag = dictation.DictationTag(target=target, private=self.settings["private_mode"], learn=False)
+
+        def insert_last():
+            if not target or target != inserter.destination():
+                self.pill.show_message("Window changed. Paste cancelled.", ms=3000)
+                return
+            read = None if tag.private else self.caret.start()
+            self._insert(text, read, time.monotonic(), tag=tag)
+
+        QTimer.singleShot(150, insert_last)
 
     def set_paused(self, paused: bool):
         """Paused, the hotkey and the bar don't dictate (until resumed from the tray)."""

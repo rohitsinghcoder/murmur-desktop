@@ -18,6 +18,15 @@ log = logging.getLogger(__name__)
 DEFAULTS = {
     "hotkey": ["rctrl"],
     "theme": "system",  # system, light or dark
+    # Engine & AI (parity with Murmur Android 2.1).
+    "private_mode": False,
+    "provider": "groq",  # Existing users keep the same cloud destination until they opt in.
+    "engine_mode": "hybrid",  # hybrid (Groq Cloud + offline fallback) or offline (100% local)
+    "cleanup_style": "smart",  # smart, polish or exact
+    "cloud_model": "accurate",  # accurate (whisper-large-v3) or fast (whisper-large-v3-turbo)
+    "auto_adapt_tone": True,  # adapt tone per app (chat, email, IDE/terminal)
+    "language": "en",  # en, hi or auto
+    "offline_model": "auto",  # auto (Parakeet EN / Nemotron multilingual), parakeet or nemotron
     # Text cleanup (murmur/pipeline.py).
     "remove_fillers": True,
     "digits": True,
@@ -40,6 +49,12 @@ DEFAULTS = {
 }
 MAX_ITEMS = 1000  # in each list
 
+ENGINE_MODES = ("hybrid", "offline")
+CLEANUP_STYLES = ("smart", "polish", "exact")
+CLOUD_MODELS = ("accurate", "fast")
+LANGUAGES = ("en", "hi", "auto", "hinglish")
+OFFLINE_MODELS = ("auto", "parakeet", "nemotron")
+
 
 def _term(s) -> bool:
     return isinstance(s, str) and 0 < len(s.strip()) <= 100
@@ -59,6 +74,14 @@ def _terms(v) -> bool:
 
 # Settings the window may change with Bridge.setOption, and what each must look like.
 OPTIONS = {
+    "private_mode": lambda v: isinstance(v, bool),
+    "provider": lambda v: isinstance(v, str) and v in ("groq", "gemini", "live", "auto"),
+    "engine_mode": lambda v: isinstance(v, str) and v in ENGINE_MODES,
+    "cleanup_style": lambda v: isinstance(v, str) and v in CLEANUP_STYLES,
+    "cloud_model": lambda v: isinstance(v, str) and v in CLOUD_MODELS,
+    "auto_adapt_tone": lambda v: isinstance(v, bool),
+    "language": lambda v: isinstance(v, str) and v in LANGUAGES,
+    "offline_model": lambda v: isinstance(v, str) and v in OFFLINE_MODELS,
     "remove_fillers": lambda v: isinstance(v, bool),
     "digits": lambda v: isinstance(v, bool),
     "voice_commands": lambda v: isinstance(v, bool),

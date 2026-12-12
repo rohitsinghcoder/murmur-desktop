@@ -72,12 +72,18 @@ def run(out: Path) -> dict:
         report["checks"][name] = {"ok": bool(ok), **detail}
         return ok
 
-    # Sample data in place of the user's history, settings and log.
-    from . import history, logfile, settings
+    # Sample data in place of the user's history, settings, secrets, retry cache and log.
+    import os
+    from . import history, logfile, retry_cache, secrets, settings
     data = Path(tempfile.mkdtemp(prefix="murmur-selftest-"))
     history.DIR, history.FILE, history._OLD_FILE = data, data / "history.jsonl", data / "old.jsonl"
     settings.FILE = data / "settings.json"
+    secrets.FILE = data / "secrets.json"
+    retry_cache.WAV_FILE = data / "last_failed.wav"
+    retry_cache.META_FILE = data / "last_failed.json"
     logfile.DIR, logfile.FILE = data, out / "murmur.log"
+    os.environ.pop("GROQ_API_KEY", None)
+    os.environ.pop("GEMINI_API_KEY", None)
     now = int(time.time() * 1000)
     with history.FILE.open("w", encoding="utf-8") as f:
         for i, text in enumerate(SAMPLES):

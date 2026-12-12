@@ -1,0 +1,165 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Murmur landscape artwork</title>
+<p>Open in Chromium and save both prints to murmur/ui/web to regenerate the banner artwork.</p>
+<canvas id="scenery" style="width:100%"></canvas>
+<script>
+"use strict";
+
+// A pair of panoramic prints. Layers run past the crop
+// so the sun stays circular and the horizon stays level at any window size.
+(() => {
+  const canvas = document.querySelector("#scenery");
+  const W = 1000, H = 240, scale = 2;
+  canvas.width = W * scale;
+  canvas.height = H * scale;
+  const ctx = canvas.getContext("2d", { alpha: false, willReadFrequently: true });
+
+
+  function paint(night) {
+    let seed = 815;
+    const random = () => (seed = seed * 16807 % 2147483647) / 2147483647;
+    const gradient = (start, end, ...colors) => {
+      const g = ctx.createLinearGradient(0, start, 0, end);
+      colors.forEach((c, i) => g.addColorStop(i / (colors.length - 1), c));
+      return g;
+    };
+    const disc = (x, y, r) => {
+      ctx.beginPath();
+      ctx.arc(x, y, r, 0, 2 * Math.PI);
+      ctx.fill();
+    };
+
+    ctx.setTransform(scale, 0, 0, scale, 0, 0);
+    ctx.fillStyle = night
+      ? gradient(0, 176, "#192138", "#52547b", "#c48683", "#ffc087")
+      : gradient(0, 162, "#ffd3a8", "#ffe5c0", "#ffefd0");
+    ctx.fillRect(0, 0, W, H);
+    const sunX = 756, sunY = 80;
+    const light = ctx.createRadialGradient(sunX, sunY, 24, sunX, sunY, 174);
+    light.addColorStop(0, night ? "#ffe4b93c" : "#ffb25263");
+    light.addColorStop(1, "#ffde9c00");
+    ctx.fillStyle = light;
+    ctx.fillRect(0, 0, W, H);
+    if (night) {
+      for (let i = 0; i < 240; i++) {
+        ctx.fillStyle = "rgba(255,250,220," + random() * .8 + ")";
+        disc(random() * W, random() * 105, .22 + random() * .68);
+      }
+    }
+    ctx.fillStyle = night ? "#fff0cd" : gradient(48, 136, "#ff733e", "#ffac55");
+    disc(sunX, sunY, night ? 30 : 44);
+
+    // Windblown streaks of haze.
+    for (let i = 0; i < 45; i++) {
+      const x = random() * W, y = 80 + random() * 80;
+      ctx.fillStyle = night ? "#ffd8bb0b" : "#fffbe72e";
+      ctx.beginPath();
+      ctx.ellipse(x, y, 20 + random() * 98, .2 + random() * 1.4, -.025, 0, 2 * Math.PI);
+      ctx.fill();
+    }
+
+    // Subdivide each ridge into irregular slopes, with a band of forest
+    // following its contour. A few taller firs frame the foreground.
+    function ridge(points, top, bottom, forest = 0) {
+      const line = [points[0]];
+      function split([x,y], [u,v]) {
+        if (u - x < 1) { line.push([u,v]); return; }
+        const middle = [(x + u) / 2, (y + v) / 2 + (random() - .5) * Math.pow(u - x, .76) * .85];
+        split([x,y], middle);
+        split(middle, [u,v]);
+      }
+      for (let i = 1; i < points.length; i++) split(points[i - 1], points[i]);
+      ctx.fillStyle = gradient(Math.min(...points.map(p => p[1])), H, top, bottom);
+      ctx.beginPath();
+      ctx.moveTo(0, H);
+      for (const [x,y] of line) ctx.lineTo(x,y);
+      ctx.lineTo(W,H);
+      ctx.fill();
+      if (forest) {
+        for (const [x,y] of line) {
+          const h = forest * (.1 + random() ** 2);
+          ctx.beginPath();
+          ctx.moveTo(x - h * .2, y + 2);
+          ctx.lineTo(x, y - h);
+          ctx.lineTo(x + h * .2, y + 2);
+          ctx.fill();
+        }
+      }
+    }
+    const colors = night
+      ? [["#a47886","#f2ad88"],["#776381","#e29981"],["#504966","#aa7883"],
+         ["#373851","#70617e"],["#20273f","#414467"],["#12192b","#232941"]]
+      : [["#f7bc83","#ffe4ac"],["#f29b68","#ffdea1"],["#d5784c","#ffc58b"],
+         ["#aa5136","#f79862"],["#773c30","#b1583a"],["#3a2827","#693328"]];
+    ridge([[0,165],[350,144],[495,92],[553,110],[614,78],[670,110],[701,99],[760,126],[860,80],[910,89],[1000,35]], ...colors[0]);
+    ridge([[0,156],[370,137],[492,111],[570,138],[636,114],[720,149],[850,104],[898,63],[960,94],[1000,81]], ...colors[1]);
+    ridge([[0,220],[325,158],[471,126],[534,108],[610,148],[751,180],[880,132],[1000,106]], ...colors[2], 3);
+    ridge([[0,240],[416,215],[585,197],[713,162],[789,143],[834,115],[906,101],[1000,58]], ...colors[3], 5);
+    ridge([[0,285],[341,200],[446,186],[490,169],[557,157],[601,170],[735,213],[822,195],[1000,154]], ...colors[4], 8);
+    ridge([[0,340],[550,268],[704,221],[762,208],[835,169],[950,143],[1000,129]], ...colors[5], 13);
+
+    function fir(x, y, height) {
+      ctx.save();
+      ctx.translate(x,y);
+      ctx.scale(height / 100,height / 100);
+      ctx.rotate((random() - .5) * .07);
+      ctx.fillRect(-.85,-99,1.7,100);
+      for (let i = 0; i < 120; i++) {
+        const t = i / 120, base = -100 + 91 * t;
+        const span = (.6 + t * 17) * (.27 + random() * .78) * (i % 2 ? 1 : -1);
+        ctx.beginPath();
+        ctx.moveTo(0,base);
+        for (let j = 0; j <= 10; j++) {
+          const p = j / 10;
+          ctx.lineTo(span * p, base + p * t * 9 + random() * t * 4);
+        }
+        ctx.lineTo(0,base + 2 + t * 7);
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+    ctx.fillStyle = night ? "#101627" : "#392525";
+    ctx.beginPath();
+    ctx.moveTo(740, 246);
+    ctx.lineTo(1000, 188);
+    ctx.lineTo(1000, H);
+    ctx.fill();
+    for (let i = 0; i < 90; i++) {
+      const x = 740 + random() * 270;
+      fir(x, 246 - (x - 740) * .22, 14 + random() * 39);
+    }
+    for (const tree of [[837,238,77],[893,234,114],[921,210,96],[965,213,161],[989,210,124]]) fir(...tree);
+
+    // Small silhouettes, tilted independently like a flock banking in flight.
+    ctx.fillStyle = night ? "#241f30" : "#563125";
+    const swift = new Path2D("M-13 -5 Q-5 -5 0 -1 Q4 -6 13 -6 Q6 -4 1 2 L-1 2 Q-6 -3 -13 -5");
+    for (const [x,y,s,r] of [[552,64,.52,.1],[584,51,.75,-.22],[633,39,.43,.34],[611,72,.42,.15],[657,57,.61,-.25],[678,76,.32,-.06],[594,87,.29,-.3]]) {
+      ctx.save();
+      ctx.translate(x,y);
+      ctx.rotate(r);
+      ctx.scale(s,s);
+      ctx.fill(swift);
+      ctx.restore();
+    }
+
+    const print = ctx.getImageData(0, 0, canvas.width, canvas.height);
+    const pixels = print.data;
+    for (let i = 0; i < pixels.length; i += 4) {
+      const grain = (random() + random() - 1) * 21;
+      for (let j = 0; j < 3; j++) pixels[i + j] += grain;
+    }
+    return print;
+  }
+
+
+  for (const theme of ["light", "dark"]) {
+    ctx.putImageData(paint(theme === "dark"), 0, 0);
+    const link = document.createElement("a");
+    link.download = theme + ".webp";
+    link.href = canvas.toDataURL("image/webp", .94);
+    link.textContent = "Save " + link.download;
+    document.body.append(link, " ");
+  }
+})();
+</script>

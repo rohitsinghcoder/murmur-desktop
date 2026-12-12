@@ -5,3 +5,4 @@ soundfile==0.14.0
 PySide6-Essentials==6.11.2
 PySide6-Addons==6.11.2
 comtypes==1.4.17
+websocket-client==1.9.0

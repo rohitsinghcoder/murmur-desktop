@@ -36,7 +36,7 @@ def _migrate():
 _last_time = 0
 
 
-def add(text: str, audio_ms: int, app: str | None):
+def add(text: str, audio_ms: int, app: str | None, source: str | None = None):
     if app == TRY_IT or keep == "off" or not text.strip():
         return
     _migrate()
@@ -46,6 +46,8 @@ def add(text: str, audio_ms: int, app: str | None):
     global _last_time
     _last_time = max(int(time.time() * 1000), _last_time + 1)
     entry = {"time": _last_time, "text": text, "audioMs": audio_ms, "app": app}
+    if source:
+        entry["source"] = source
     line = (json.dumps(entry, ensure_ascii=False) + "\n").encode("utf-8")
     with FILE.open("a+b") as f:
         # A line cut short (power lost mid-write) is skipped by load(); this one mustn't join it.

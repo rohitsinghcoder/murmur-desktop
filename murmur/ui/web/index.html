@@ -5,16 +5,17 @@
 <meta name="color-scheme" content="dark light">
 <title>Murmur</title>
 <script>
-  // Paint in the right theme from the first frame: Murmur passes it in the URL.
   document.documentElement.dataset.theme = new URLSearchParams(location.search).get("theme")
     || (matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark");
 </script>
+<link rel="preload" href="light.webp" as="image">
+<link rel="preload" href="dark.webp" as="image">
 <link rel="stylesheet" href="style.css">
 <script src="qrc:///qtwebchannel/qwebchannel.js"></script>
 </head>
 <body>
-<!-- The window's title bar, drawn here so it changes theme with the page (see ui/frame.py).
-     Windows treats the strip as the title bar (drag, double-click, snap); the buttons are ours. -->
+
+<!-- Windows owns hit testing across the top 36px except for these three buttons. -->
 <div class="titlebar">
   <div class="window-buttons">
     <button data-window="minimize" title="Minimize" aria-label="Minimize" tabindex="-1">&#xE921;</button>
@@ -22,37 +23,78 @@
     <button data-window="close" class="close" title="Close" aria-label="Close" tabindex="-1">&#xE8BB;</button>
   </div>
 </div>
+
 <aside class="sidebar">
-  <div class="brand">
-    <span class="logo" data-logo></span>
-    <span class="brand-name">Murmur</span>
-  </div>
-  <nav>
-    <button class="nav-item active" data-nav="home" title="Home (Ctrl+1)" aria-current="page"><span data-icon="home"></span>Home</button>
-    <button class="nav-item" data-nav="words" title="Words (Ctrl+2)"><span data-icon="words"></span>Words</button>
-    <button class="nav-item" data-nav="settings" title="Settings (Ctrl+3)"><span data-icon="settings"></span>Settings</button>
-    <button class="nav-item" data-nav="about" title="About (Ctrl+4)"><span data-icon="info"></span>About</button>
+  <div class="brand"><span data-logo></span>Murmur</div>
+  <nav aria-label="Main">
+    <button data-nav="home" class="active" aria-current="page" title="Home (Ctrl+1)"><span data-icon="home"></span>Home</button>
+    <button data-nav="words" title="Dictionary (Ctrl+2)"><span data-icon="words"></span>Dictionary</button>
+    <button data-nav="snippets" title="Snippets (Ctrl+5)"><span data-icon="zap"></span>Snippets</button>
   </nav>
   <div class="sidebar-foot">
-    <div class="hint" data-paused-hint hidden>The shortcut and the bar won't dictate until you resume.</div>
-    <div class="status" data-status><span class="dot"></span><span data-status-text>Loading</span><button class="link" data-resume hidden>Resume</button></div>
+    <div data-status class="status-pill">
+      <div class="status-copy">
+        <div class="state"><i></i><span role="status" data-status-text>Loading</span></div>
+        <button data-engine-chip title="Open engine settings"><span data-hero-mode></span></button>
+      </div>
+      <button class="icon-btn" data-status-toggle aria-label="Pause dictation" disabled></button>
+    </div>
+    <nav aria-label="Preferences">
+      <button data-nav="settings" title="Settings (Ctrl+3)"><span data-icon="settings"></span>Settings</button>
+      <button data-nav="about" title="About (Ctrl+4)"><span data-icon="info"></span>About</button>
+    </nav>
+    <div role="radiogroup" aria-label="Theme" class="segmented themes" data-radios="theme">
+      <button role="radio" data-value="light" aria-label="Light" title="Light"><span data-icon="sun"></span></button>
+      <button role="radio" data-value="dark" aria-label="Dark" title="Dark"><span data-icon="moon"></span></button>
+      <button role="radio" data-value="system" aria-label="System" title="Follow Windows theme"><span data-icon="monitor"></span></button>
+    </div>
   </div>
 </aside>
 
 <main>
   <section class="page active" data-page="home">
-    <header class="page-head">
-      <h1 data-greeting>Welcome back</h1>
-      <p class="lead">Hold <span data-hotkey></span> in any app and speak. Double-tap it for hands-free, and press <kbd class="key small">Esc</kbd> to cancel.</p>
+    <header class="landscape">
+      <div id="scenery" aria-hidden="true"></div>
+      <div class="welcome">
+        <h1 data-greeting>Welcome back</h1>
+        <p data-instruction>Hold <span data-hotkey></span> to dictate in any app.</p>
+        <p data-paused-hint hidden>Dictation is paused. Resume to use your shortcut.</p>
+        <div class="welcome-actions">
+          <button class="btn primary" data-practice disabled><span data-icon="mic"></span>Try dictation</button>
+          <button class="btn primary" data-resume hidden>Resume dictation</button>
+          <button class="shortcut-link" data-edit-shortcut>Edit shortcut</button>
+        </div>
+      </div>
     </header>
+
+    <div class="stats" data-stats>
+      <div><span class="stat-label"><span data-icon="letters"></span>Words dictated</span><strong data-stat="words">0</strong></div>
+      <div data-saved><span class="stat-label"><span data-icon="clock"></span>Time saved</span><strong data-saved-text>0 <small>min</small></strong></div>
+      <div data-speed-stat><span class="stat-label"><span data-icon="speed"></span>Speaking speed</span><strong><span data-stat="wpm">0</span> <small>wpm</small></strong></div>
+      <div><span class="stat-label"><span data-icon="flame"></span>Day streak</span><strong><span data-stat="streak">0</span> <small data-streak-label>days</small></strong></div>
+    </div>
+
+    <section class="card retry-banner" data-retry-banner hidden>
+      <div class="retry-row">
+        <span class="retry-icon" data-icon="refresh"></span>
+        <div class="row-text">
+          <div class="row-title" data-retry-title>Unsent recording</div>
+          <div class="row-desc">Retry to transcribe and copy to your clipboard.</div>
+        </div>
+        <div class="row-control">
+          <button class="btn ghost" data-retry-dismiss>Dismiss</button>
+          <button class="btn primary" data-retry-go><span data-icon="refresh"></span>Retry</button>
+        </div>
+      </div>
+    </section>
 
     <section class="card setup" data-setup hidden>
       <div class="setup-head">
         <div>
           <h2 data-setup-title>Get set up</h2>
-          <p class="row-desc">Three quick things, and Murmur is ready whenever you need it.</p>
+          <p class="row-desc">Test your microphone and shortcut, then choose when Murmur starts.</p>
         </div>
-        <button class="icon-btn" data-setup-close title="Dismiss" aria-label="Dismiss"><span data-icon="close"></span></button>
+        <button class="btn sm" data-setup-close>Skip setup</button>
       </div>
       <div class="step" data-step="mic">
         <span class="step-mark"><span>1</span></span>
@@ -66,41 +108,31 @@
         <span class="step-mark"><span>2</span></span>
         <div class="row-text">
           <div class="row-title">Try your shortcut</div>
-          <div class="row-desc">Click the box below, hold <span data-hotkey></span> and say a sentence. Let go, and it's typed.</div>
+          <div class="row-desc">Click Try dictation above, then hold <span data-hotkey></span> and speak.</div>
         </div>
       </div>
       <div class="step" data-step="startup">
         <span class="step-mark"><span>3</span></span>
         <div class="row-text">
           <div class="row-title">Start with Windows</div>
-          <div class="row-desc">Murmur waits quietly in the tray, so it's there when you need it.</div>
+          <div class="row-desc">Murmur waits quietly in the tray, ready whenever you need it.</div>
         </div>
         <button class="switch" role="switch" aria-label="Start with Windows" data-startup></button>
       </div>
     </section>
 
-    <div class="stats" data-stats>
-      <div class="stat"><div class="stat-value" data-stat="words">0</div><div class="stat-label">Words dictated</div></div>
-      <div class="stat"><div class="stat-value" data-stat="wpm">0</div><div class="stat-label">Words per minute</div></div>
-      <div class="stat"><div class="stat-value" data-stat="dictations">0</div><div class="stat-label">Dictations</div></div>
-      <div class="stat"><div class="stat-value" data-stat="streak">0</div><div class="stat-label" data-streak-label>Days in a row</div></div>
-    </div>
-    <p class="stats-note" data-saved hidden><span class="note-icon" data-icon="zap"></span><span data-saved-text></span></p>
-
-    <label class="try">
-      <span class="try-icon" data-icon="mic"></span>
-      <textarea rows="1" data-try spellcheck="false"></textarea>
-    </label>
-
-    <div class="section-head">
-      <h2>History</h2>
+    <div class="stream-head">
+      <h2>Recent dictations</h2>
       <div class="history-tools">
-        <button class="btn picker slim" data-app-filter aria-haspopup="menu" aria-expanded="false" hidden><span class="picker-text" data-app-name>All apps</span><span data-icon="caret"></span></button>
-        <div class="search">
+        <label class="search-box">
           <span data-icon="search"></span>
-          <input type="text" placeholder="Search" data-search spellcheck="false" aria-label="Search history">
-          <kbd class="key small">Ctrl F</kbd>
-        </div>
+          <input type="search" placeholder="Search history" data-search spellcheck="false" aria-label="Search history">
+          <kbd>Ctrl F</kbd>
+        </label>
+        <button class="btn picker" data-app-filter aria-haspopup="menu" aria-expanded="false" hidden>
+          <span data-icon="filter"></span><span class="picker-text" data-app-name>All apps</span>
+          <span data-icon="caret"></span>
+        </button>
       </div>
     </div>
     <div data-history></div>
@@ -108,270 +140,467 @@
 
   <section class="page" data-page="words">
     <header class="page-head">
-      <h1>Words</h1>
-      <p class="lead">Teach Murmur the names and jargon you use, and phrases that type longer text for you.</p>
+      <h1>Dictionary</h1>
+      <p>Teach Murmur how to write names, technical terms and words it often mishears.</p>
     </header>
-
-    <div class="group-label">Words</div>
-    <div class="card" data-words>
-      <div class="pairs-intro">Names, products and jargon. Murmur listens for them and writes them exactly like this. If it keeps writing one wrong, add what it writes as "heard as". Case doesn't matter in what it hears.</div>
+    <section class="card" data-words>
+      <div class="panel-head"><h2>Custom words <span class="count" data-words-count></span></h2>
+        <p>For recurring mistakes, enter what Murmur heard. Separate multiple versions with commas.</p>
+      </div>
       <form class="word-add" data-word-form>
-        <input class="field" data-word placeholder="Word or name, like Kubernetes" maxlength="100" spellcheck="false" aria-label="Word or name">
+        <input class="field" data-word placeholder="Word or name, e.g. Kubernetes" maxlength="100" spellcheck="false" aria-label="Word or name">
         <input class="field" data-heard placeholder="Heard as (optional)" maxlength="200" spellcheck="false" aria-label="Heard as, optional" title="What Murmur writes instead. Separate several with commas.">
-        <button class="btn" type="submit"><span data-icon="plus"></span>Add</button>
+        <button class="btn primary" type="submit"><span data-icon="plus"></span>Add</button>
       </form>
       <div class="word-list" data-word-list></div>
-      <div class="row">
+      <div class="row panel-foot-row">
         <div class="row-text">
           <div class="row-title">Learn from my fixes</div>
-          <div class="row-desc">Correct a word Murmur got wrong and it's added here, marked Learned. Undo it from the bar.</div>
+          <div class="row-desc">When you correct a dictation, Murmur saves the word here and marks it as learned.</div>
         </div>
         <button class="switch" role="switch" aria-label="Learn from my fixes" data-option="learn_fixes"></button>
       </div>
-    </div>
-
-    <div class="group-label">Snippets</div>
-    <div class="card" data-snippets>
-      <div class="pairs-intro">Say a phrase, get your text: an address, a sign-off, a link. Phrases like "my email" work mid-sentence too; a single word like "email" only works said on its own.</div>
+    </section>
+  </section>
+  <section class="page" data-page="snippets">
+    <header class="page-head">
+      <h1>Snippets</h1>
+      <p>Turn spoken phrases into text you use often, from email addresses to full replies.</p>
+    </header>
+    <section class="card" data-snippets>
+      <div class="panel-head"><h2>Saved snippets <span class="count" data-snippets-count></span></h2>
+        <p>Use two or more words for triggers that work mid-sentence. Say single-word triggers on their own.</p>
+      </div>
       <form class="pair-add" data-pair-form>
         <input class="field" data-from placeholder="When I say" maxlength="200" spellcheck="false" aria-label="When I say">
         <span class="pair-arrow" data-icon="arrow"></span>
-        <textarea class="field" data-to rows="1" placeholder="Type (Enter for a new line)" maxlength="5000" spellcheck="false" aria-label="Type"></textarea>
-        <button class="btn" type="submit" title="Add (Ctrl+Enter)"><span data-icon="plus"></span>Add</button>
+        <textarea class="field" data-to rows="1" placeholder="Text to insert" maxlength="5000" spellcheck="false" aria-label="Text to insert"></textarea>
+        <button class="btn primary" type="submit" title="Add (Ctrl+Enter)"><span data-icon="plus"></span>Add</button>
       </form>
       <div class="pair-list" data-pair-list></div>
-    </div>
+    </section>
   </section>
 
   <section class="page" data-page="settings">
-    <header class="page-head">
-      <h1>Settings</h1>
-      <p class="lead">Murmur types wherever your cursor is. Here's how you start it, and what it does with your words.</p>
-    </header>
+    <header class="page-head"><h1>Settings</h1></header>
+    <div class="categories" role="radiogroup" aria-label="Settings section" data-radios="category">
+      <button role="radio" data-value="general">General</button>
+      <button role="radio" data-value="engine">Engine &amp; AI</button>
+      <button role="radio" data-value="text">Formatting</button>
+      <button role="radio" data-value="appearance">Appearance &amp; history</button>
+    </div>
+    <div data-category="general">
+      <section class="card" data-shortcut-card>
+        <div class="panel-head compact">
+          <div class="panel-title"><span class="panel-ic" data-icon="keyboard"></span><h2>Shortcut</h2></div>
+        </div>
+        <div class="row">
+          <div class="row-text">
+            <div class="row-title">Push to talk</div>
+            <div class="row-desc">Hold the shortcut while speaking and release it to type.</div>
+          </div>
+          <div class="row-control" data-shortcut-idle>
+            <span data-hotkey></span>
+            <button class="btn" data-change>Change</button>
+          </div>
+          <div class="row-control" data-shortcut-recording hidden>
+            <span class="listening"><span class="rec"></span>Press keys…</span>
+            <button class="btn ghost" data-cancel>Cancel</button>
+          </div>
+        </div>
+        <div class="row-error" data-shortcut-error hidden><span data-icon="alert"></span><span data-error-text></span></div>
+        <div class="row">
+          <div class="row-text">
+            <div class="row-title">Hands-free bar</div>
+            <div class="row-desc">Double-tap the shortcut or click the floating bar.</div>
+          </div>
+          <div class="pill-preview" aria-hidden="true">
+            <span class="pp-x"></span>
+            <span class="pp-bars"><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span>
+            <span class="pp-stop"></span>
+          </div>
+        </div>
+        <div class="card-foot">
+          <span>Right Alt, F9, or Ctrl + Shift + Space work well.</span>
+          <button class="link" data-reset hidden>Reset to Right Ctrl</button>
+        </div>
+      </section>
 
-    <div class="group-label">Shortcut</div>
-    <div class="card" data-shortcut-card>
-      <div class="row">
-        <div class="row-text">
-          <div class="row-title">Push to talk</div>
-          <div class="row-desc">Hold it while you speak and let go to type. Pick a key you don't use for typing.</div>
+      <section class="card">
+        <div class="panel-head compact">
+          <div class="panel-title"><span class="panel-ic" data-icon="mic"></span><h2>Audio &amp; system</h2></div>
         </div>
-        <div class="row-control" data-shortcut-idle>
-          <span data-hotkey></span>
-          <button class="btn" data-change>Change</button>
+        <div class="row stack-sm">
+          <div class="row-text">
+            <div class="row-title">Microphone</div>
+            <div class="row-desc" data-mic-desc>System default follows your Windows sound settings.</div>
+            <div class="meter wide" aria-hidden="true" data-test-meter hidden><i></i></div>
+          </div>
+          <div class="row-control">
+            <button class="btn ghost" data-mic-test>Test</button>
+            <button class="btn picker" data-mic aria-haspopup="menu" aria-expanded="false"><span class="picker-text" data-mic-name>System default</span><span data-icon="caret"></span></button>
+          </div>
         </div>
-        <div class="row-control" data-shortcut-recording hidden>
-          <span class="listening"><span class="rec"></span>Press your new shortcut</span>
-          <button class="btn ghost" data-cancel>Cancel</button>
+        <div class="row">
+          <div class="row-text">
+            <div class="row-title">Start with Windows</div>
+            <div class="row-desc">Launches quietly in the tray when you sign in.</div>
+          </div>
+          <button class="switch" role="switch" aria-label="Start with Windows" data-startup></button>
         </div>
-      </div>
-      <div class="row-error" data-shortcut-error hidden><span data-icon="alert"></span><span data-error-text></span></div>
-      <div class="row">
-        <div class="row-text">
-          <div class="row-title">Hands-free</div>
-          <div class="row-desc">Double-tap the shortcut, or click the bar at the bottom of your screen. Tap the shortcut again or click stop to finish.</div>
+        <div class="row">
+          <div class="row-text">
+            <div class="row-title">Chime sounds</div>
+            <div class="row-desc">Soft audio cue when listening begins and ends.</div>
+          </div>
+          <button class="switch" role="switch" aria-label="Sounds" data-option="sounds"></button>
         </div>
-        <div class="pill-preview" aria-hidden="true">
-          <span class="pp-x"></span>
-          <span class="pp-bars"><i style="height:6px"></i><i style="height:11px"></i><i style="height:16px"></i><i style="height:9px"></i><i style="height:14px"></i><i style="height:7px"></i><i style="height:4px"></i></span>
-          <span class="pp-stop"></span>
+        <div class="row">
+          <div class="row-text">
+            <div class="row-title">Save memory when idle</div>
+            <div class="row-desc">Unload the speech model after 10 idle minutes and reload it when you dictate.</div>
+          </div>
+          <button class="switch" role="switch" aria-label="Save memory when idle" data-option="save_memory"></button>
         </div>
-      </div>
-      <div class="card-foot">
-        <span>Right Alt, F9 and Ctrl + Shift + Space all work well.</span>
-        <button class="link" data-reset hidden>Reset to Right Ctrl</button>
-      </div>
+      </section>
+    </div>
+    <div data-category="engine" hidden>
+      <!-- Engine & AI -->
+      <section class="card engine-deck" data-engine-card>
+        <div class="deck-header">
+          <div class="panel-title"><span class="panel-ic accent" data-icon="sparkle"></span><h2>Engine &amp; AI</h2></div>
+          <div class="pipeline-strip" data-pipeline aria-label="Active voice pipeline"></div>
+        </div>
+
+        <div class="row">
+          <div class="row-text">
+            <div class="row-title">Private mode</div>
+            <div class="row-desc">Dictate on this PC without history, learning, cursor text or saved audio.</div>
+          </div>
+          <button class="switch" role="switch" aria-label="Private mode" data-option="private_mode"></button>
+        </div>
+        <div class="row" data-mode-row>
+          <div class="row-text">
+            <div class="row-title">Mode</div>
+            <div class="row-desc" data-mode-desc>Groq Whisper + Smart AI when online, with automatic local fallback.</div>
+          </div>
+          <div class="segmented" role="radiogroup" aria-label="Engine mode" data-radios="engine_mode">
+            <button role="radio" data-value="hybrid"><span class="seg-icon" data-icon="cloud"></span>Cloud + Offline</button>
+            <button role="radio" data-value="offline"><span class="seg-icon" data-icon="cpu"></span>Offline only</button>
+          </div>
+        </div>
+
+        <div class="row provider-row" data-cloud-only>
+          <div class="row-text">
+            <div class="row-title">Speech provider</div>
+            <div class="row-desc" data-provider-desc></div>
+          </div>
+          <div class="segmented" role="radiogroup" aria-label="Speech provider" data-radios="provider">
+            <button role="radio" data-value="auto">Auto</button>
+            <button role="radio" data-value="gemini">Gemini</button>
+            <button role="radio" data-value="live">Gemini Live</button>
+            <button role="radio" data-value="groq">Groq</button>
+          </div>
+        </div>
+
+        <div class="row">
+          <div class="row-text">
+            <div class="row-title">Text style</div>
+            <div class="row-desc" data-cleanup-desc>Fixes errors, self-corrections &amp; fillers while keeping your tone.</div>
+          </div>
+          <div class="segmented" role="radiogroup" aria-label="AI cleanup style" data-radios="cleanup_style">
+            <button role="radio" data-value="smart">Smart</button>
+            <button role="radio" data-value="polish">Polish</button>
+            <button role="radio" data-value="exact">Exact</button>
+          </div>
+        </div>
+
+        <div class="row" data-tone-row>
+          <div class="row-text">
+            <div class="row-title">Adapt tone by app</div>
+            <div class="row-desc">Casual in chat, crisp in email, verbatim technical terms in terminals and IDEs.</div>
+          </div>
+          <button class="switch" role="switch" aria-label="Adapt tone by app" data-option="auto_adapt_tone"></button>
+        </div>
+
+        <div class="row" data-groq-model>
+          <div class="row-text">
+            <div class="row-title">Whisper model</div>
+            <div class="row-desc" data-cloud-model-desc>Highest accuracy for fast speech &amp; accents (~0.4 s). Auto-fails over to Turbo.</div>
+          </div>
+          <div class="segmented" role="radiogroup" aria-label="Cloud speech model" data-radios="cloud_model">
+            <button role="radio" data-value="accurate">Whisper v3</button>
+            <button role="radio" data-value="fast">Turbo</button>
+          </div>
+        </div>
+
+        <div class="row">
+          <div class="row-text">
+            <div class="row-title">Language</div>
+            <div class="row-desc" data-lang-desc>Best accuracy for English &amp; prevents accidental non-Latin script.</div>
+          </div>
+          <div class="segmented" role="radiogroup" aria-label="Language" data-radios="language">
+            <button role="radio" data-value="en">English</button>
+            <button role="radio" data-value="hi">Hindi</button>
+            <button role="radio" data-value="hinglish">Hinglish</button>
+            <button role="radio" data-value="auto">Auto</button>
+          </div>
+        </div>
+
+        <div class="row">
+          <div class="row-text">
+            <div class="row-title">Offline model</div>
+            <div class="row-desc" data-offline-desc>Auto uses Parakeet v2 for English and Nemotron 3.5 (0.6B) for Hindi &amp; multilingual.</div>
+            <div class="download-row" data-nemotron-download hidden>
+              <button type="button" class="btn" data-download-nemotron><span data-icon="update"></span>Download Nemotron 3.5 (~453 MB)</button>
+              <span class="row-desc" data-download-text></span>
+            </div>
+            <div class="meter wide" aria-hidden="true" data-download-meter hidden><i></i></div>
+          </div>
+          <div class="segmented" role="radiogroup" aria-label="Offline speech model" data-radios="offline_model">
+            <button role="radio" data-value="auto">Auto</button>
+            <button role="radio" data-value="parakeet">Parakeet v2</button>
+            <button role="radio" data-value="nemotron">Nemotron 3.5</button>
+          </div>
+        </div>
+      </section>
+      <section class="card" data-cloud-only>
+        <div class="deck-header">
+          <div class="panel-title"><span class="panel-ic" data-icon="key"></span><h2>API keys</h2></div>
+          <button class="link" data-link="googleQuota">Google quota</button>
+        </div>
+        <div class="row" data-cloud-only>
+          <div class="row-text">
+            <div class="row-title">Gemini API key <span class="mini-tag"><span data-icon="lock"></span>DPAPI</span></div>
+            <div class="row-desc" data-gemini-summary>Not set</div>
+            <div class="row-desc" data-google-info></div>
+          </div>
+          <div class="row-control">
+            <div class="quota-pills" data-google-usage></div>
+            <button class="btn" data-gemini-toggle><span data-icon="key"></span><span data-gemini-toggle-text>Add key</span></button>
+          </div>
+        </div>
+        <div class="key-panel" data-gemini-panel hidden>
+          <div class="key-hint">Free key at <button type="button" class="link" data-link="gemini">Google AI Studio</button>. <button type="button" class="link" data-link="googleQuota">View project quota</button></div>
+          <div class="key-controls">
+            <div class="key-input-wrap">
+              <input class="field" type="password" data-gemini-input placeholder="Google AI Studio key" autocomplete="off" spellcheck="false" aria-label="Gemini API key">
+              <button type="button" class="icon-btn" data-gemini-reveal title="Show or hide key" aria-label="Show or hide key"><span data-icon="eye"></span></button>
+            </div>
+            <button type="button" class="btn" data-gemini-test>Test key</button>
+            <button type="button" class="btn primary" data-gemini-save>Save</button>
+            <button type="button" class="btn ghost" data-gemini-clear>Clear</button>
+          </div>
+          <div class="key-status" data-gemini-status hidden></div>
+        </div>
+
+        <div class="row" data-cloud-only>
+          <div class="row-text">
+            <div class="row-title">Groq API key <span class="mini-tag"><span data-icon="lock"></span>DPAPI</span></div>
+            <div class="row-desc" data-groq-summary>Not set</div>
+          </div>
+          <div class="row-control">
+            <div class="quota-pills" data-quota-pills></div>
+            <button class="btn" data-groq-toggle><span data-icon="key"></span><span data-groq-toggle-text>Add key</span></button>
+          </div>
+        </div>
+        <div class="key-panel" data-groq-panel hidden>
+          <div class="key-hint">Free key at <button type="button" class="link" data-link="groq">console.groq.com/keys</button> — encrypted on this PC with Windows DPAPI.</div>
+          <div class="key-controls">
+            <div class="key-input-wrap">
+              <input class="field" type="password" data-groq-input placeholder="gsk_…" autocomplete="off" spellcheck="false" aria-label="Groq API key">
+              <button type="button" class="icon-btn" data-groq-reveal title="Show or hide key" aria-label="Show or hide key"><span data-icon="eye"></span></button>
+            </div>
+            <button type="button" class="btn" data-groq-test>Test key</button>
+            <button type="button" class="btn primary" data-groq-save>Save</button>
+            <button type="button" class="btn ghost" data-groq-clear>Clear</button>
+          </div>
+          <div class="key-status" data-groq-status hidden></div>
+        </div>
+
+      </section>
+
+      <!-- Privacy -->
+      <section class="card privacy-banner" data-privacy-card>
+        <div class="row">
+          <span data-icon="lock" class="row-lock" data-privacy-icon></span>
+          <div class="row-text">
+            <div class="row-title" data-privacy-title>On-device transcription</div>
+            <div class="row-desc" data-privacy-desc>Murmur transcribes audio locally on this PC.</div>
+          </div>
+        </div>
+      </section>
+    </div>
+    <div data-category="text" hidden>
+      <section class="card" data-text-card>
+        <div class="panel-head compact">
+          <div class="panel-title"><span class="panel-ic" data-icon="edit"></span><h2>Text formatting</h2></div>
+        </div>
+        <div class="row">
+          <div class="row-text">
+            <div class="row-title">Remove filler words</div>
+            <div class="row-desc">Drops "um", "uh", "hmm" and stutters like "to to".</div>
+          </div>
+          <button class="switch" role="switch" aria-label="Remove filler words" data-option="remove_fillers"></button>
+        </div>
+        <div class="row">
+          <div class="row-text">
+            <div class="row-title">Write numbers as digits</div>
+            <div class="row-desc">"Twenty five dollars" → $25, "three thirty pm" → 3:30 PM.</div>
+          </div>
+          <button class="switch" role="switch" aria-label="Write numbers as digits" data-option="digits"></button>
+        </div>
+        <div class="row">
+          <div class="row-text">
+            <div class="row-title">Voice commands</div>
+            <div class="row-desc">Say "new line" or "new paragraph" to insert breaks.</div>
+          </div>
+          <button class="switch" role="switch" aria-label="Voice commands" data-option="voice_commands"></button>
+        </div>
+      </section>
     </div>
 
-    <div class="group-label">General</div>
-    <div class="card">
-      <div class="row">
-        <div class="row-text">
-          <div class="row-title">Start with Windows</div>
-          <div class="row-desc">Murmur starts quietly in the tray when you sign in, ready when you are.</div>
+    <div data-category="appearance" hidden>
+      <section class="card">
+        <div class="panel-head compact"><div class="panel-title"><span class="panel-ic" data-icon="sun"></span><h2>Appearance &amp; history</h2></div></div>
+        <div class="row stack-sm">
+          <div class="row-text">
+            <div class="row-title">Theme</div>
+            <div class="row-desc">Dark, Light, or follow your Windows setting.</div>
+          </div>
+          <div class="segmented" role="radiogroup" aria-label="Theme" data-radios="theme">
+            <button role="radio" data-value="system"><span class="seg-icon" data-icon="monitor"></span>System</button>
+            <button role="radio" data-value="light"><span class="seg-icon" data-icon="sun"></span>Light</button>
+            <button role="radio" data-value="dark"><span class="seg-icon" data-icon="moon"></span>Dark</button>
+          </div>
         </div>
-        <button class="switch" role="switch" aria-label="Start with Windows" data-startup></button>
-      </div>
-      <div class="row">
-        <div class="row-text">
-          <div class="row-title">Microphone</div>
-          <div class="row-desc" data-mic-desc>System default follows your Windows sound settings.</div>
-          <div class="meter wide" aria-hidden="true" data-test-meter hidden><i></i></div>
+        <div class="row">
+          <div class="row-text">
+            <div class="row-title">Show floating bar at rest</div>
+            <div class="row-desc">The bar stays hidden over full-screen apps until you dictate.</div>
+          </div>
+          <button class="switch" role="switch" aria-label="Show the bar when idle" data-option="show_bar"></button>
         </div>
-        <div class="row-control">
-          <button class="btn ghost" data-mic-test>Test</button>
-          <button class="btn picker" data-mic aria-haspopup="menu" aria-expanded="false"><span class="picker-text" data-mic-name>System default</span><span data-icon="caret"></span></button>
+        <div class="row stack-sm">
+          <div class="row-text">
+            <div class="row-title">Keep history</div>
+            <div class="row-desc">How long dictations stay saved locally.</div>
+          </div>
+          <div class="segmented" role="radiogroup" aria-label="Keep history" data-radios="keep_history">
+            <button role="radio" data-value="forever">Forever</button>
+            <button role="radio" data-value="year">1 year</button>
+            <button role="radio" data-value="month">30 days</button>
+            <button role="radio" data-value="off">Off</button>
+          </div>
         </div>
-      </div>
-      <div class="row">
-        <div class="row-text">
-          <div class="row-title">Sounds</div>
-          <div class="row-desc">A soft chime when Murmur starts and stops listening.</div>
+        <div class="row history-actions-row">
+          <div class="row-text">
+            <div class="row-title">History archive</div>
+            <div class="row-desc" data-clear-desc>Export as Markdown or plain text, or delete saved dictations.</div>
+          </div>
+          <div class="row-control" data-clear-idle>
+            <button class="btn" data-export><span data-icon="export"></span>Export…</button>
+            <button class="btn ghost" data-clear>Clear…</button>
+          </div>
+          <div class="row-control" data-clear-confirm hidden>
+            <button class="btn ghost" data-clear-cancel>Cancel</button>
+            <button class="btn danger" data-clear-yes><span data-icon="trash"></span>Delete all</button>
+          </div>
         </div>
-        <button class="switch" role="switch" aria-label="Sounds" data-option="sounds"></button>
-      </div>
-      <div class="row">
-        <div class="row-text">
-          <div class="row-title">Save memory when idle</div>
-          <div class="row-desc">Frees about 700 MB after 10 minutes without dictating. You can still start speaking at once; that first text takes a few seconds longer.</div>
-        </div>
-        <button class="switch" role="switch" aria-label="Save memory when idle" data-option="save_memory"></button>
-      </div>
-    </div>
-
-    <div class="group-label">Text</div>
-    <div class="card" data-text-card>
-      <div class="row">
-        <div class="row-text">
-          <div class="row-title">Remove filler words</div>
-          <div class="row-desc">Leaves out "um", "uh", "hmm" and stutters like "to to".</div>
-        </div>
-        <button class="switch" role="switch" aria-label="Remove filler words" data-option="remove_fillers"></button>
-      </div>
-      <div class="row">
-        <div class="row-text">
-          <div class="row-title">Write numbers as digits</div>
-          <div class="row-desc">"Twenty five dollars" becomes $25, "three thirty pm" becomes 3:30 PM.</div>
-        </div>
-        <button class="switch" role="switch" aria-label="Write numbers as digits" data-option="digits"></button>
-      </div>
-      <div class="row">
-        <div class="row-text">
-          <div class="row-title">Voice commands</div>
-          <div class="row-desc">Say "new line" or "new paragraph" to start one.</div>
-        </div>
-        <button class="switch" role="switch" aria-label="Voice commands" data-option="voice_commands"></button>
-      </div>
-    </div>
-
-    <div class="group-label">Appearance</div>
-    <div class="card">
-      <div class="row">
-        <div class="row-text">
-          <div class="row-title">Theme</div>
-          <div class="row-desc">System follows your Windows setting.</div>
-        </div>
-        <div class="segmented" role="radiogroup" aria-label="Theme" data-radios="theme">
-          <button role="radio" data-value="system"><span class="seg-icon" data-icon="monitor"></span>System</button>
-          <button role="radio" data-value="light"><span class="seg-icon" data-icon="sun"></span>Light</button>
-          <button role="radio" data-value="dark"><span class="seg-icon" data-icon="moon"></span>Dark</button>
-        </div>
-      </div>
-      <div class="row">
-        <div class="row-text">
-          <div class="row-title">Show the bar when idle</div>
-          <div class="row-desc">The small bar at the bottom of your screen. Off, or over a fullscreen video or game, it only appears while you dictate.</div>
-        </div>
-        <button class="switch" role="switch" aria-label="Show the bar when idle" data-option="show_bar"></button>
-      </div>
-    </div>
-
-    <div class="group-label">History</div>
-    <div class="card">
-      <div class="row">
-        <div class="row-text">
-          <div class="row-title">Keep history</div>
-          <div class="row-desc">How long your dictations stay on this PC. Off stops saving new ones.</div>
-        </div>
-        <div class="segmented" role="radiogroup" aria-label="Keep history" data-radios="keep_history">
-          <button role="radio" data-value="forever">Forever</button>
-          <button role="radio" data-value="year">1 year</button>
-          <button role="radio" data-value="month">30 days</button>
-          <button role="radio" data-value="off">Off</button>
-        </div>
-      </div>
-      <div class="row">
-        <div class="row-text">
-          <div class="row-title">Export</div>
-          <div class="row-desc">Save everything you've dictated as a Markdown or text file.</div>
-        </div>
-        <button class="btn" data-export><span data-icon="export"></span>Export…</button>
-      </div>
-      <div class="row">
-        <div class="row-text">
-          <div class="row-title">Clear history</div>
-          <div class="row-desc" data-clear-desc>Deletes every dictation saved on this PC. This can't be undone.</div>
-        </div>
-        <div class="row-control" data-clear-idle>
-          <button class="btn" data-clear>Clear…</button>
-        </div>
-        <div class="row-control" data-clear-confirm hidden>
-          <button class="btn ghost" data-clear-cancel>Cancel</button>
-          <button class="btn danger" data-clear-yes><span data-icon="trash"></span>Delete all</button>
-        </div>
-      </div>
-    </div>
-
-    <div class="group-label">Privacy</div>
-    <div class="card">
-      <div class="row">
-        <div class="row-text">
-          <div class="row-title">Your voice never leaves this PC</div>
-          <div class="row-desc">Speech is turned into text on your own computer. There is no account, and nothing is sent over the internet.</div>
-        </div>
-        <span data-icon="lock" class="row-lock"></span>
-      </div>
+      </section>
     </div>
   </section>
 
   <section class="page" data-page="about">
-    <header class="about-head page-head">
-      <span class="logo big" data-logo></span>
-      <div>
+    <section class="card about-hero">
+      <div class="about-logo-frame">
+        <span class="logo big" data-logo></span>
+      </div>
+      <div class="about-copy">
         <h1>Murmur</h1>
         <p class="lead" data-version>Private voice typing for Windows</p>
-      </div>
-      <button class="btn" data-link="repo"><span data-icon="github"></span>Source code</button>
-    </header>
-
-    <div class="group-label">Speech model</div>
-    <div class="card">
-      <div class="kv"><span>Model</span><span data-model></span></div>
-      <div class="kv"><span>Runs on</span><span>Your CPU, with sherpa-onnx</span></div>
-      <div class="kv"><span>Loaded in</span><span data-load></span></div>
-      <div class="kv"><span>Last dictation</span><span data-latency></span></div>
-      <div class="row">
-        <div class="row-text">
-          <div class="row-title">Speed test</div>
-          <div class="row-desc" data-speed-result>How fast this computer turns speech into text.</div>
-          <div class="progress" data-speed-progress hidden><i></i></div>
+        <div class="about-actions">
+          <button class="btn primary" data-link="repo"><span data-icon="github"></span>Source code</button>
+          <button class="btn" data-link="android"><span data-icon="android"></span>Android app</button>
+          <button class="btn" data-link="releases"><span data-icon="update"></span>Check for updates</button>
         </div>
-        <button class="btn" data-speed><span data-icon="zap"></span>Run</button>
+      </div>
+    </section>
+
+    <div class="model-details">
+      <div class="t-card">
+        <span class="t-label">Active engine</span>
+        <div class="t-val" data-model></div>
+      </div>
+      <div class="t-card">
+        <span class="t-label">Offline model</span>
+        <div class="t-val" data-offline-model></div>
+      </div>
+      <div class="t-card">
+        <span class="t-label">Loaded in</span>
+        <div class="t-val mono" data-load></div>
+      </div>
+      <div class="t-card">
+        <span class="t-label">Last dictation</span>
+        <div class="t-val" data-latency></div>
       </div>
     </div>
 
-    <div class="group-label">Updates</div>
-    <div class="card">
-      <div class="row">
-        <div class="row-text">
-          <div class="row-title" data-version-title>Version</div>
-          <div class="row-desc">Murmur never checks by itself, so nothing leaves this PC. See the latest version on GitHub.</div>
+    <div class="about-details">
+      <section class="card">
+        <div class="panel-head compact">
+          <div class="panel-title"><span class="panel-ic" data-icon="cpu"></span><h2>Performance</h2></div>
         </div>
-        <button class="btn" data-link="releases"><span data-icon="update"></span>Check for updates</button>
-      </div>
+        <div class="kv"><span>Runs on</span><span data-runs-on>Your CPU, with sherpa-onnx</span></div>
+        <div class="kv"><span>Release</span><span data-version-title>Version</span></div>
+        <div class="row">
+          <div class="row-text">
+            <div class="row-title">Offline speed test</div>
+            <div class="row-desc" data-speed-result>Measure how fast this PC transcribes speech locally.</div>
+            <div class="progress" data-speed-progress hidden><i></i></div>
+          </div>
+          <button class="btn" data-speed><span data-icon="zap"></span>Run</button>
+        </div>
+      </section>
+
+      <section class="card">
+        <div class="panel-head compact">
+          <div class="panel-title"><span class="panel-ic" data-icon="folder"></span><h2>Storage &amp; logs</h2></div>
+        </div>
+        <div class="row">
+          <div class="row-text">
+            <div class="row-title">History &amp; settings</div>
+            <div class="row-desc mono" data-datadir></div>
+          </div>
+          <button class="btn" data-folder><span data-icon="folder"></span>Open folder</button>
+        </div>
+        <div class="row">
+          <div class="row-text">
+            <div class="row-title">Diagnostic log</div>
+            <div class="row-desc">Records activity and errors without saving your words or API key.</div>
+          </div>
+          <button class="btn" data-log><span data-icon="file"></span>Open log</button>
+        </div>
+      </section>
     </div>
 
-    <div class="group-label">Your data</div>
-    <div class="card">
-      <div class="row">
-        <div class="row-text">
-          <div class="row-title">History and settings</div>
-          <div class="row-desc mono" data-datadir></div>
-        </div>
-        <button class="btn" data-folder><span data-icon="folder"></span>Open folder</button>
-      </div>
-      <div class="row">
-        <div class="row-text">
-          <div class="row-title">Log</div>
-          <div class="row-desc">What Murmur did and any errors, to help fix problems. It never includes what you said.</div>
-        </div>
-        <button class="btn" data-log><span data-icon="file"></span>Open log</button>
-      </div>
-    </div>
-    <p class="footnote">Murmur is also on <button class="link" data-link="android">Android</button>.</p>
+    <p class="footnote">Murmur never checks for updates automatically. Also available on <button class="link" data-link="android">Android</button>.</p>
   </section>
 </main>
 
+<dialog data-practice-dialog aria-labelledby="practice-heading">
+  <div class="setup-head"><h2 id="practice-heading">Try dictation</h2>
+    <button class="icon-btn" data-practice-close aria-label="Close"><span data-icon="close"></span></button>
+  </div>
+  <p>Hold <span data-hotkey></span> and speak. Release to type, or press <kbd class="key">Esc</kbd> to cancel.</p>
+  <p>Double-tap the shortcut for hands-free dictation.</p>
+  <textarea class="field" data-try autofocus placeholder="Your words will appear here…" aria-label="Practice dictation"></textarea>
+  <div class="practice-foot"><span>Practice stays out of your history.</span>
+    <button class="btn" data-practice-copy disabled><span data-icon="copy"></span>Copy text</button>
+  </div>
+</dialog>
+
+<!-- Floating Menus, Fix-a-Word Popover & Toast -->
 <div class="menu" data-menu role="menu" hidden></div>
 <form class="popover" data-fix role="dialog" aria-labelledby="fix-title" hidden>
   <div class="pop-title" id="fix-title">Fix a word</div>
@@ -380,10 +609,11 @@
   <label class="pop-field"><span>Should be</span><input class="field" data-fix-word maxlength="100" spellcheck="false"></label>
   <div class="pop-actions">
     <button type="button" class="btn ghost" data-fix-cancel>Cancel</button>
-    <button type="submit" class="btn"><span data-icon="plus"></span>Add to Words</button>
+    <button type="submit" class="btn primary"><span data-icon="plus"></span>Add to dictionary</button>
   </div>
 </form>
 <div class="toast" data-toast role="status"><span data-toast-icon></span><span data-toast-text></span><button class="toast-action" data-toast-action hidden></button></div>
+
 <script src="icons.js"></script>
 <script src="app.js"></script>
 </body>

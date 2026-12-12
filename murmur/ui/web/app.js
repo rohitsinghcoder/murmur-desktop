@@ -1,25 +1,36 @@
 "use strict";
 
-// ICONS comes from icons.js (Phosphor, regular weight).
-const SIZES = { "try-icon": 19, search: 15, btn: 16, toast: 16, "row-lock": 22, "seg-icon": 15, "note-icon": 15, "pair-arrow": 14 };
+// Additional line symbols share the weight of the bundled Phosphor set.
+const strokes = {
+  letters: "M2 19 8 5l6 14M4 14h8M16 11q5-2 5 2v6m0-5c-8-1-7 7-1 4",
+  clock: "M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M12 6v6l4 2",
+  speed: "M3 19a10 10 0 1 1 18 0H3ZM12 14l5-6M5 12h1m12 0h1M12 5v1M7 8l.7.7",
+  flame: "M12 22c-5 0-8-3.5-8-8 0-3 1.5-5 3-6.5-.2 2 .7 3.5 1.6 4C11 8 12 5 11 2c5 2.5 9 7 9 12 0 4.5-3.5 8-8 8Zm0 0c-4 0-4-4 .5-8 4 4 3 8-.5 8Z",
+  pause: "M9 6v12m6-12v12",
+  play: "M7 5v14l11-7Z",
+  wave: "M2 11v2m4-6v10m4-14v18m4-13v8m4-11v14m4-9v4",
+};
+const SIZES = {
+  btn: 16, toast: 16, "row-lock": 20, "seg-icon": 16, "pair-arrow": 16, "panel-ic": 19,
+  "retry-icon": 18, "mini-tag": 12, "stat-label": 18,
+};
 
 function svg(name, size = 18) {
-  return `<svg width="${size}" height="${size}" viewBox="0 0 256 256" fill="currentColor">${ICONS[name]}</svg>`;
+  if (strokes[name]) {
+    return `<svg aria-hidden="true" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none"
+      stroke="currentColor" stroke-width="${name === "pause" ? 2.6 : 1.8}" stroke-linejoin="round" stroke-linecap="round">
+      <path d="${strokes[name]}"/></svg>`;
+  }
+  return `<svg aria-hidden="true" width="${size}" height="${size}" viewBox="0 0 256 256" fill="currentColor">${ICONS[name]}</svg>`;
 }
 
-// The logo: an M made of voice-waveform bars on a charcoal tile. The middle bar is the accent,
-// like a recording light. Same drawing as logo_image() in ui/style.py.
-const LOGO = (() => {
-  const heights = [0.30, 0.54, 0.34, 0.54, 0.30];
-  const w = 6.08, gap = 3.84, x0 = (64 - (5 * w + 4 * gap)) / 2;
-  const bars = heights.map((h, i) => {
-    const hh = h * 64;
-    const fill = i === 2 ? "#e07a50" : "#ededee";
-    return `<rect x="${x0 + i * (w + gap)}" y="${(64 - hh) / 2}" width="${w}" height="${hh}" rx="${w / 2}" fill="${fill}"/>`;
-  }).join("");
-  return `<svg viewBox="0 0 64 64"><rect width="64" height="64" rx="16" fill="#1d1d20"/>
-    <rect x=".75" y=".75" width="62.5" height="62.5" rx="15.25" fill="none" stroke="#fff" stroke-opacity=".12" stroke-width="1.5"/>${bars}</svg>`;
-})();
+const LOGO = `<svg aria-hidden="true" viewBox="0 0 34 34" fill="currentColor">
+  <rect x="0" y="11" width="5" height="12" rx="2.5"/>
+  <rect x="7" y="2" width="5" height="30" rx="2.5"/>
+  <rect x="14" y="8" width="5" height="18" rx="2.5"/>
+  <rect x="21" y="4" width="5" height="26" rx="2.5"/>
+  <rect x="28" y="12" width="5" height="10" rx="2.5"/>
+</svg>`;
 
 // Friendlier names for the apps text was typed into.
 const APPS = {
@@ -51,8 +62,9 @@ let entries = [];
 
 function paintIcons(root = document) {
   $$("[data-icon]", root).forEach((el) => {
-    const cls = [...el.classList, el.parentElement?.classList.contains("btn") ? "btn" : ""].find((c) => SIZES[c]);
-    el.innerHTML = svg(el.dataset.icon, SIZES[cls] || 18);
+    const parentCls = el.parentElement ? [...el.parentElement.classList] : [];
+    const cls = [...el.classList, ...parentCls].find((c) => SIZES[c]);
+    el.innerHTML = svg(el.dataset.icon, SIZES[cls] || 17);
     el.style.display = "inline-flex";
   });
   $$("[data-logo]", root).forEach((el) => (el.innerHTML = LOGO));
@@ -62,9 +74,8 @@ function keycaps(labels) {
   return `<span class="keys">${labels.map((l) => `<kbd class="key">${esc(l)}</kbd>`).join('<span class="plus">+</span>')}</span>`;
 }
 
-// A short note at the bottom. With `action`, it has a button (like Undo) and stays a little longer.
-// An "Undo" one can also be taken with Ctrl+Z.
-function toast(text, { icon = "check", action = null, onAction = null, ms = action ? 4000 : 1600 } = {}) {
+// A short floating toast at the bottom. With `action` ("Undo"), Ctrl+Z triggers it too.
+function toast(text, { icon = "check", action = null, onAction = null, ms = action ? 4000 : 1800 } = {}) {
   const t = $("[data-toast]");
   $("[data-toast-icon]").innerHTML = svg(icon, SIZES.toast);
   $("[data-toast-text]").textContent = text;
@@ -73,8 +84,6 @@ function toast(text, { icon = "check", action = null, onAction = null, ms = acti
   button.textContent = action || "";
   button.onclick = () => { hideToast(); onAction(); };
   toast.onUndo = action === "Undo" ? onAction : null;
-  t.classList.toggle("neutral", icon !== "check");
-  t.classList.toggle("has-action", !!action);
   t.classList.add("show");
   clearTimeout(toast.timer);
   toast.timer = setTimeout(hideToast, ms);
@@ -83,46 +92,221 @@ function toast(text, { icon = "check", action = null, onAction = null, ms = acti
 function hideToast() {
   clearTimeout(toast.timer);
   toast.onUndo = null;
-  $("[data-toast]").classList.remove("show", "has-action");
+  $("[data-toast]").classList.remove("show");
 }
 
 function greeting() {
   const h = new Date().getHours();
-  return h < 5 ? "Working late?" : h < 12 ? "Good morning" : h < 17 ? "Good afternoon" : "Good evening";
+  return h < 5 ? "Good evening" : h < 12 ? "Good morning" : h < 17 ? "Good afternoon" : "Good evening";
 }
 
 // State from Murmur.
 
 function applyState(s) {
   state = s;
+  if (historyLoaded && !entries.length) renderHistory();
   $$("[data-hotkey]").forEach((el) => (el.innerHTML = keycaps(s.hotkey)));
+
   // Paused (from the tray, or here) outranks the model's status.
   const status = $("[data-status]");
-  status.className = `status ${s.paused ? "paused" : s.status}`;
+  status.className = `status-pill ${s.paused ? "paused" : s.status}`;
   $("[data-status-text]").textContent = s.paused ? "Paused" : s.statusText;
   $("[data-resume]").hidden = !s.paused;
   $("[data-paused-hint]").hidden = !s.paused;
-  $("[data-try]").placeholder = `Try it: click here, hold ${s.hotkeyText} and speak`;
-  $("[data-version]").textContent = `Version ${s.version} · Private voice typing for Windows`;
+  $("[data-instruction]").hidden = s.paused;
+  $("[data-practice]").hidden = s.paused;
+  $("[data-practice]").disabled = s.status !== "ready";
+  const toggle = $("[data-status-toggle]");
+  toggle.disabled = s.status !== "ready" && !s.paused;
+  toggle.innerHTML = svg(s.paused ? "play" : "pause", 17);
+  toggle.title = s.paused ? "Resume dictation" : "Pause dictation";
+  toggle.setAttribute("aria-label", toggle.title);
+  const local = (s.offlineModelLabel || s.model).includes("Nemotron") ? "Nemotron 3.5" : "Parakeet v2";
+  const engine = cloudName(s);
+  $("[data-hero-mode]").textContent = s.cloudActive
+    ? engine + " · Cloud"
+    : local + (s.options.private_mode ? " · Private" : " · Offline");
+  $("[data-engine-chip]").title = `${s.model} — Open engine settings`;
+  $("[data-version]").textContent = `Version ${s.version} · ${s.cloudActive ? "Hybrid AI + local voice typing for Windows" : "Private on-device voice typing for Windows"}`;
   $("[data-version-title]").textContent = `Version ${s.version}`;
   $("[data-model]").textContent = s.model;
-  $("[data-load]").textContent = s.loadSecs ? `${s.loadSecs.toFixed(1)} s` : "Loading…";
-  $("[data-latency]").textContent = s.lastLatencyMs == null ? "None yet" : `Text ready ${s.lastLatencyMs} ms after you stopped`;
+  $("[data-offline-model]").textContent = s.offlineModelLabel || s.model;
+  $("[data-runs-on]").textContent = s.cloudActive ? engine + " + local CPU (sherpa-onnx)" : "Your CPU, with sherpa-onnx";
+  $("[data-load]").textContent = s.cloudActive
+    ? "Instant (Cloud)"
+    : s.loadSecs != null ? `${s.loadSecs.toFixed(1)} s` : (s.status === "ready" ? "Ready" : "Loading…");
+  const srcNote = s.lastSource ? ` · ${s.lastSource}` : "";
+  $("[data-latency]").textContent = s.lastLatencyMs == null ? "None yet" : `${s.lastLatencyMs} ms${srcNote}`;
   $("[data-datadir]").textContent = s.dataDir;
   $("[data-reset]").hidden = s.isDefaultHotkey || recording;
-  $("[data-speed]").disabled = s.status !== "ready" || speedRunning;
+  const hasAnyLocal = !!(s.models?.parakeet || s.models?.nemotron);
+  $("[data-speed]").disabled = s.status !== "ready" || !hasAnyLocal || speedRunning;
+
   applyTheme(s.theme, s.resolvedTheme);
   $$("[data-startup]").forEach((b) => { if (!b.disabled) setSwitch(b, s.startup); });
   $$("[data-option]").forEach((b) => setSwitch(b, s.options[b.dataset.option]));
   renderSetup();
+  renderRetryBanner(s);
+  renderEngine(s);
   setRadios($('[data-radios="keep_history"]'), s.options.keep_history);
   showMic();
   renderWords();
   renderSnippets();
 }
 
-// Settings saved as they change. Values go to Murmur as JSON. One it turns down (past a limit,
-// say) isn't saved: the page then shows what is.
+function renderRetryBanner(s) {
+  const banner = $("[data-retry-banner]");
+  const ms = s.pendingRetryMs;
+  banner.hidden = !ms;
+  if (!ms) return;
+  $("[data-retry-title]").textContent = `Unsent recording (${(ms / 1000).toFixed(1)} s)`;
+  $("[data-retry-go]").disabled = retryRunning;
+  $("[data-retry-dismiss]").disabled = retryRunning;
+}
+
+const CLEANUP_SUMMARIES = {
+  smart: "Remove fillers and correct mistakes while keeping your tone.",
+  polish: "Refine grammar and formatting for messages and notes.",
+  exact: "Keep the raw transcript. Skip commands, formatting, snippets and voice edits.",
+};
+
+const LANG_SUMMARIES = {
+  en: "Use English for all dictations.",
+  hi: "Speak Hindi with cloud recognition or local Nemotron.",
+  hinglish: "Write Hindi in Latin letters and keep English terms. Experimental.",
+  auto: "Detects language automatically when you switch.",
+};
+
+function cloudName(s) {
+  if (s.route === "live") return "Gemini Live";
+  if (s.route === "gemini") return "Gemini";
+  return s.options.cloud_model === "fast" ? "Whisper Turbo" : "Whisper v3";
+}
+
+function renderPipeline(s) {
+  const label = s.cloudActive ? cloudName(s) : (s.options.private_mode ? "Private" : "On device");
+  $("[data-pipeline]").textContent = "Mic  →  " + label + "  →  Text";
+}
+
+function renderEngine(s) {
+  const o = s.options || {};
+  const hybrid = o.engine_mode !== "offline" && !o.private_mode;
+  const provider = o.provider || "groq";
+  const groq = s.route === "groq" || provider === "groq";
+  const allowSmart = o.digits && o.voice_commands && o.remove_fillers;
+  setRadios($('[data-radios="provider"]'), provider);
+  $("[data-mode-row]").hidden = !!o.private_mode;
+  $("[data-groq-model]").hidden = !hybrid || !["groq", "auto"].includes(provider);
+  $("[data-provider-desc]").textContent = {
+    auto: "Allow both services. Prefer Gemini for Smart and multilingual speech. Either can recover failed clips.",
+    gemini: "Transcribe 1 handles speech and Smart formatting in one request for clips under a minute.",
+    live: "Stream as you speak. Gemini Transcribe 1 can recover interrupted streams.",
+    groq: "Use Whisper for speech recognition and Qwen for optional cleanup.",
+  }[provider];
+  const style = o.cleanup_style || "smart";
+  const cloudModel = o.cloud_model || "accurate";
+  const lang = o.language || "en";
+  const offline = o.offline_model || "auto";
+
+  setRadios($('[data-radios="engine_mode"]'), o.engine_mode || "hybrid");
+  setRadios($('[data-radios="cleanup_style"]'), style);
+  setRadios($('[data-radios="cloud_model"]'), cloudModel);
+  setRadios($('[data-radios="language"]'), lang);
+  setRadios($('[data-radios="offline_model"]'), offline);
+
+  renderPipeline(s);
+
+  $("[data-mode-desc]").textContent = hybrid
+    ? (s.cloudActive ? "Use " + cloudName(s) + " with local recovery when available."
+      : "Using your local model. Check the selected provider’s key and quota.")
+    : "Transcribe on this PC without sending audio to a service.";
+
+  $$("[data-cloud-only]").forEach((el) => (el.hidden = !hybrid));
+  if (!hybrid) {
+    for (const provider of ["gemini", "groq"]) {
+      $("[data-" + provider + "-panel]").hidden = true;
+      $("[data-" + provider + "-input]").value = "";
+    }
+  }
+  $("[data-tone-row]").hidden = !hybrid || !groq || !allowSmart || style === "exact";
+  $("[data-gemini-summary]").textContent = s.geminiKey ? "Key configured" : "Add a Google AI Studio key";
+  $("[data-gemini-toggle-text]").textContent = s.geminiKey ? "Edit / Test" : "Add key";
+  const usage = s.geminiUsage || {};
+  const usageEl = $("[data-google-usage]");
+  usageEl.title = "Local attempts since launch. Check Google quota for project limits.";
+  usageEl.textContent = !s.geminiKey ? "" : usage.cooldown ? "Rate limited"
+    : (usage.requests || 0) + " requests · " + (usage.streams || 0) + " live";
+
+  const quotaEl = $("[data-quota-pills]");
+  const qChips = [];
+  if (s.quota?.stt != null) qChips.push(`<span class="quota-pill">${s.quota.stt.toLocaleString()} STT</span>`);
+  if (s.quota?.llm != null) qChips.push(`<span class="quota-pill">${s.quota.llm.toLocaleString()} AI</span>`);
+  quotaEl.innerHTML = qChips.join("");
+
+  $("[data-google-info]").textContent = usage.liveCooldown
+    ? "Live is busy. Standard Gemini handles recordings during the cooldown."
+    : "Usage since launch. Check AI Studio for project limits.";
+  const sumEl = $("[data-groq-summary]");
+  sumEl.textContent = s.hasCloudKey ? `${s.maskedKey} · encrypted` : "Not set — add a free key to enable Groq Cloud";
+  sumEl.classList.toggle("ok", !!s.hasCloudKey);
+  sumEl.classList.toggle("warn", !s.hasCloudKey);
+  $("[data-groq-toggle-text]").textContent = s.hasCloudKey ? "Edit / Test" : "Add key";
+
+  $("[data-cleanup-desc]").textContent = style === "exact" ? CLEANUP_SUMMARIES.exact
+    : !s.cloudActive || !allowSmart ? "Using local formatting to respect your text preferences."
+    : style === "polish" && !groq ? "Gemini applies Smart formatting. Select Groq to use Polish."
+    : CLEANUP_SUMMARIES[style];
+  for (const key of ["digits", "voice_commands", "remove_fillers", "learn_fixes"]) {
+    const el = $('[data-option="' + key + '"]');
+    if (el) el.disabled = style === "exact" || (key === "learn_fixes" && o.private_mode);
+  }
+  $("[data-cloud-model-desc]").textContent = cloudModel === "fast"
+    ? "Prefer Turbo and use Whisper v3 if needed."
+    : "Prefer Whisper v3 and use Turbo if needed.";
+  $("[data-lang-desc]").textContent = LANG_SUMMARIES[lang] || LANG_SUMMARIES.en;
+
+  const hasP = !!s.models?.parakeet;
+  const hasN = !!s.models?.nemotron;
+  if (["hi", "hinglish"].includes(lang) && (!hasN || offline === "parakeet")) {
+    $("[data-lang-desc]").textContent += " Offline use requires Nemotron.";
+  }
+  const dl = s.models?.downloading;
+  const offlineNotes = [];
+  if (hasP) offlineNotes.push("Parakeet v2 installed");
+  if (hasN) offlineNotes.push("Nemotron 3.5 installed");
+  $("[data-offline-desc]").textContent =
+    (offline === "nemotron"
+      ? "NVIDIA Nemotron 3.5 ASR 0.6B (40 languages incl. Hindi & English, ~800 MB RAM)"
+      : offline === "parakeet"
+        ? "NVIDIA Parakeet TDT 0.6B v2 (fastest & sharpest English with hotwords)"
+        : "Auto uses Parakeet v2 for English and Nemotron 3.5 (0.6B) for Hindi & multilingual")
+    + (offlineNotes.length ? ` · ${offlineNotes.join(", ")}.` : ".");
+
+  const dlRow = $("[data-nemotron-download]");
+  const dlBtn = $("[data-download-nemotron]");
+  const dlMeter = $("[data-download-meter]");
+  dlRow.hidden = hasN && dl !== "nemotron";
+  dlBtn.disabled = !!dl;
+  if (dl !== "nemotron") {
+    dlMeter.hidden = true;
+    $("[data-download-text]").textContent = "";
+  }
+
+  // Privacy card adapts honestly to active mode.
+  const privCard = $("[data-privacy-card]");
+  privCard.classList.toggle("cloud", !!s.cloudActive);
+  $("[data-privacy-icon]").innerHTML = svg(s.cloudActive ? "cloud" : "lock", SIZES["row-lock"]);
+  $("[data-privacy-title]").textContent = s.cloudActive
+    ? "Hybrid cloud with automatic offline fallback"
+    : "On-device transcription";
+  $("[data-privacy-desc]").textContent = s.cloudActive
+    ? "Your provider receives audio and vocabulary. Smart edits can include selections. " + (["groq", "auto"].includes(provider) ? "Groq cleanup can also use cursor text. " : "") +
+      (provider !== "groq" ? "Google may use free-tier content to improve its products." : "")
+    : o.private_mode ? "Private mode is on. New dictations stay on this device and out of history."
+    : "Murmur transcribes your audio locally on this PC.";
+}
+
+// Settings saved as they change. Values go to Murmur as JSON.
 function setOption(key, value) {
   state.options[key] = value;
   bridge.setOption(key, JSON.stringify(value), (ok) => {
@@ -135,56 +319,26 @@ function setOption(key, value) {
 function setSwitch(el, on) { el.setAttribute("aria-checked", !!on); }
 const isOn = (el) => el.getAttribute("aria-checked") === "true";
 
-// `setting` is system, light or dark; `resolved` is what that means right now.
 function applyTheme(setting, resolved) {
-  if ((switchTheme.to || document.documentElement.dataset.theme) !== resolved) switchTheme(resolved);
-  setRadios($('[data-radios="theme"]'), setting);
-}
-
-// The whole window crossfades from a picture of the old theme to the new one (a view
-// transition), so every part changes together. Easing each element's colours instead left parts
-// that applyState re-renders (keycaps), the scrollbar and placeholders snapping ahead, and
-// repainted so much that it ran at a few frames a second. The title bar is part of the page
-// (see ui/frame.py), so it fades with it; Murmur switches the frame's border halfway.
-const THEME_MS = 300;  // ::view-transition-*(root) in style.css
-function switchTheme(theme) {
   const root = document.documentElement;
-  switchTheme.to = theme;  // state comes twice for one switch; the second mustn't restart it
-  const set = () => {
-    // Without the elements' own transitions (hover fades), or they'd ease in late.
+  if (root.dataset.theme !== resolved) {
+    // Paint controls and Windows frame together, even on software-rendered WebEngine.
     root.classList.add("instant");
-    root.dataset.theme = theme;
+    root.dataset.theme = resolved;
     void root.offsetWidth;
     root.classList.remove("instant");
-  };
-  const shown = () => { if (switchTheme.to === theme) bridge.themeShown(); };
-  if (!document.startViewTransition || document.hidden || matchMedia("(prefers-reduced-motion: reduce)").matches) {
-    set();
-    shown();
-    return;
+    bridge.themeShown();
   }
-  document.startViewTransition(set).ready.then(() => {
-    // Painting the new theme takes a while (every pixel changes; ~150 ms here), and the fade's
-    // clock would run meanwhile, so it'd appear half done. Hold it just after its start, which
-    // makes the new theme paint (a fully transparent picture isn't), and let it go a few frames
-    // later, once that paint is through.
-    const fade = document.getAnimations().filter((a) => a.effect?.pseudoElement?.startsWith("::view-transition"));
-    fade.forEach((a) => { a.pause(); a.currentTime = 1; });
-    const hold = (frames) => requestAnimationFrame(() => {
-      if (frames > 1) return hold(frames - 1);
-      fade.forEach((a) => a.play());
-      // "ease" is halfway at 30% of the time.
-      Promise.all(fade.map((a) => a.ready)).then(() => setTimeout(shown, THEME_MS * 0.3));
-    });
-    hold(4);
-  }, shown);
+  $$('[data-radios="theme"]').forEach((group) => setRadios(group, setting));
 }
 
-// Segmented controls are radio groups: one tab stop (the chosen option), and the arrow keys,
-// Home and End move the choice, as in any Windows radio group.
+// Roving focus for segmented controls and the settings categories.
 function wireRadios(group, pick) {
   const radios = $$('[role="radio"]', group);
-  radios.forEach((r) => r.addEventListener("click", () => { setRadios(group, r.dataset.value); pick(r.dataset.value); }));
+  radios.forEach((r) => r.addEventListener("click", () => {
+    setRadios(group, r.dataset.value);
+    pick(r.dataset.value);
+  }));
   group.addEventListener("keydown", (e) => {
     const at = radios.indexOf(document.activeElement);
     const step = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[e.key];
@@ -197,6 +351,7 @@ function wireRadios(group, pick) {
 }
 
 function setRadios(group, value) {
+  if (!group) return;
   $$('[role="radio"]', group).forEach((r) => {
     const on = r.dataset.value === value;
     r.classList.toggle("active", on);
@@ -208,13 +363,12 @@ function setRadios(group, value) {
 function loadState() { bridge.state((json) => applyState(JSON.parse(json))); }
 
 // Home: stats and history.
-
 const reducedMotion = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
 
 function countUp(el, to) {
   const from = Number(el.dataset.value || 0);
   el.dataset.value = to;
-  cancelAnimationFrame(el.counting); // stats can come twice in a row: one count at a time
+  cancelAnimationFrame(el.counting);
   if (from === to || reducedMotion()) { el.textContent = to.toLocaleString(); return; }
   const start = performance.now();
   const step = (now) => {
@@ -228,23 +382,17 @@ function countUp(el, to) {
 
 function applyStats(s) {
   applyStats.last = s;
-  // Nothing to count yet on a first run: four zeros would only be in the way of the checklist.
-  $("[data-stats]").hidden = !s.dictations;
-  countUp($('[data-stat="words"]'), s.words);
-  countUp($('[data-stat="wpm"]'), s.wpm);
-  countUp($('[data-stat="dictations"]'), s.dictations);
-  countUp($('[data-stat="streak"]'), s.streak);
-  $("[data-streak-label]").textContent = s.streak === 1 ? "Day in a row" : "Days in a row";
-  // Compared with typing at 40 words per minute. Only worth saying once speaking was faster.
-  $("[data-saved]").hidden = !(s.dictations && s.timesFaster > 1);
-  const saved = s.minutesSaved >= 60 ? `${Math.floor(s.minutesSaved / 60)} h ${s.minutesSaved % 60} min` : `${s.minutesSaved} min`;
-  $("[data-saved-text]").innerHTML = `<b>${s.timesFaster.toFixed(1)}×</b> faster than typing`
-    + (s.minutesSaved >= 1 ? `<span class="sep">·</span><b>${saved}</b> saved` : "");
+  for (const key of ["words", "wpm", "streak"]) countUp($(`[data-stat="${key}"]`), s[key]);
+  $("[data-streak-label]").textContent = s.streak === 1 ? "day" : "days";
+  const hours = Math.floor(s.minutesSaved / 60);
+  $("[data-saved-text]").innerHTML = (hours ? `${hours.toLocaleString()} <small>h</small> ` : "")
+    + `${s.minutesSaved % 60} <small>min</small>`;
+  $("[data-saved]").title = "Estimated time saved compared with typing at 40 words per minute";
+  $("[data-speed-stat]").title = s.timesFaster > 1 ? `${s.timesFaster.toFixed(1)}× faster than typing at 40 wpm` : "Average words per minute";
+  $("[data-stats]").title = `Based on ${s.dictations.toLocaleString()} saved ${s.dictations === 1 ? "dictation" : "dictations"}`;
+  $("[data-stats]").hidden = !s.dictations && !$("[data-setup]").hidden;
 }
 
-// History comes again after every dictation and whenever the window is shown. The list is only
-// redrawn when it changed, with only new rows animating in, and the row that had focus keeps it:
-// a redraw would otherwise take a keyboard user's place and replay every row's entrance.
 let historyLoaded = false;
 
 function loadHistory() {
@@ -260,9 +408,8 @@ function loadHistory() {
     historyLoaded = true;
     applyStats(data.stats);
     $("[data-greeting]").textContent = greeting();
-    // A dictation anywhere counts as trying the shortcut, not just one into the try-it box.
     if (dictated && !setup.try) { setup.try = true; renderSetup(); }
-    if (same) return;
+    if (same && entries.length) return;
     const focused = document.activeElement?.closest?.(".entry")?.dataset.time;
     renderHistory(firstLoad ? () => true : (e) => !known.has(e.time));
     if (focused) $(`.entry[data-time="${focused}"]`)?.focus({ preventScroll: true });
@@ -289,7 +436,6 @@ function duration(ms) {
   return s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${s % 60}s`;
 }
 
-// Showing one app's dictations. The picker only appears once there are two apps to choose from.
 let appFilter = "";
 let appCounts = new Map();
 
@@ -317,19 +463,18 @@ function pickApp() {
   openMenu(r.right, r.bottom + 6, items, true);
 }
 
-// History is drawn a page at a time; "Show more" adds the next page below.
 const PAGE = 100;
 let limit = PAGE;
 let list = { shown: [], rendered: 0, re: null, lastDay: null, group: null, isNew: () => true };
 
-// `isNew(entry)`: whether its row animates in (all of them, unless only some are new).
-function renderHistory(isNew = () => true) {
+function renderHistory(isNew = () => false) {
   const box = $("[data-history]");
   const query = $("[data-search]").value.trim();
   const re = query ? new RegExp(query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "gi") : null;
   renderAppFilter();
   const shown = entries.filter((e) => e.time !== pending?.entry.time
     && (!appFilter || appName(e.app) === appFilter) && (!re || e.text.search(re) >= 0));
+
   box.replaceChildren();
   list = { shown, rendered: 0, re, lastDay: null, group: null, isNew };
 
@@ -340,9 +485,11 @@ function renderHistory(isNew = () => true) {
     empty.innerHTML = query || appFilter
       ? `<div class="empty-title">No matches</div><div class="empty-sub">${query
         ? `Nothing you've dictated${esc(where)} contains "${esc(query)}".` : `Nothing dictated${esc(where)}.`}</div>`
-      : `<div class="logo">${LOGO}</div>
-         <div class="empty-title">No dictations yet</div>
-         <div class="empty-sub">What you dictate shows up here, so you can copy it again.</div>`;
+      : state.options?.keep_history === "off"
+        ? '<div class="empty-title">History is off</div><div class="empty-sub">Change how long to keep dictations in Settings.</div>'
+        : `<div class="empty-icon">${svg("wave", 29)}</div>
+           <div class="empty-title">No dictations yet</div>
+           <div class="empty-sub">Dictate in another app to see your text here.</div>`;
     box.append(empty);
     return;
   }
@@ -350,8 +497,6 @@ function renderHistory(isNew = () => true) {
   appendRows(limit);
 }
 
-// Draws rows up to `upTo`, carrying on the day groups where the last page stopped. Each day is
-// a section, so its label stays at the top while its rows scroll under it.
 function appendRows(upTo) {
   const box = $("[data-history]");
   $(".more", box)?.remove();
@@ -374,7 +519,7 @@ function appendRows(upTo) {
     list.group.append(entryRow(e, when, i, list.re, list.isNew(e)));
   });
   list.rendered += page.length;
-  list.isNew = () => true; // "Show more" rows always come in
+  list.isNew = () => false;
 
   const left = list.shown.length - list.rendered;
   if (left > 0) {
@@ -386,14 +531,12 @@ function appendRows(upTo) {
       const next = list.rendered;
       limit = next + PAGE;
       appendRows(limit);
-      // From the keyboard, carry on at the first new row.
       if (ev.detail === 0) $$(".entry", box)[next]?.focus();
     };
     box.append(more);
   }
 }
 
-// Text with what the search matched in <mark>s. Every piece is escaped.
 function marked(text, re) {
   if (!re) return esc(text);
   let out = "", at = 0;
@@ -404,8 +547,6 @@ function marked(text, re) {
   return out + esc(text.slice(at));
 }
 
-// What a fix starts from: the text selected in `el`, or else the word under the pointer. Without
-// the punctuation around it ("Rohid," is Rohid).
 function fixTarget(el, x, y) {
   const sel = getSelection();
   let text = "";
@@ -426,36 +567,46 @@ function fixTarget(el, x, y) {
   return text.length <= 200 ? text : "";
 }
 
-// A row. Copying is the button on the row, Enter, or the menu: a click on the row itself does
-// nothing, so selecting a word (to fix it) never replaces what's on the clipboard. Delete is
-// behind the "More" icon or a right-click, so it always takes two steps.
 function entryRow(e, when, i, re, enter = true) {
   const row = document.createElement("div");
   row.className = enter ? "entry enter" : "entry";
   row.dataset.time = e.time;
   row.tabIndex = 0;
-  if (enter) row.style.animationDelay = `${Math.min(i, 12) * 18}ms`;
+  if (enter && i < 6) row.style.animationDelay = `${i * 18}ms`;
   row.innerHTML = `
-    <div class="entry-time"></div>
-    <div><div class="entry-text"></div><div class="entry-meta"></div></div>
+    <div class="entry-icon">${svg("wave", 18)}</div>
+    <div class="entry-body"><div class="entry-meta"></div><div class="entry-text"></div></div>
     <div class="entry-actions">
-      <button class="icon-btn" data-act="copy" title="Copy" tabindex="-1">${svg("copy", 16)}</button>
-      <button class="icon-btn" data-act="more" title="More" tabindex="-1">${svg("more", 18)}</button>
+      <button class="icon-btn" data-act="copy" aria-label="Copy dictation" title="Copy" tabindex="-1">${svg("copy", 17)}</button>
+      <button class="icon-btn" data-act="more" aria-label="More actions" title="More" tabindex="-1">${svg("more", 19)}</button>
     </div>`;
-  $(".entry-time", row).textContent = when.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
   const textEl = $(".entry-text", row);
   textEl.innerHTML = marked(e.text, re);
-  const meta = [appName(e.app), e.audioMs ? duration(e.audioMs) : ""].filter(Boolean);
-  $(".entry-meta", row).textContent = meta.join(" · ");
+  const meta = $(".entry-meta", row);
+  const time = when.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  const details = [time, appName(e.app), e.audioMs && duration(e.audioMs), e.source].filter(Boolean);
+  meta.innerHTML = details.map((label) => `<span>${esc(label)}</span>`).join("");
+  if (!re && (e.text.length > 300 || e.text.split("\n").length > 4)) {
+    const expand = document.createElement("button");
+    expand.className = "link expand";
+    const toggle = (open) => {
+      textEl.classList.toggle("clamped", !open);
+      expand.textContent = open ? "Show less" : "Show more";
+      expand.setAttribute("aria-expanded", open);
+    };
+    toggle(false);
+    expand.onclick = () => toggle(expand.getAttribute("aria-expanded") !== "true");
+    textEl.after(expand);
+  }
 
   const copyBtn = $('[data-act="copy"]', row);
   const copy = (text = e.text) => {
     bridge.copy(text);
     copyBtn.classList.add("done");
-    copyBtn.innerHTML = svg("check", 16);
+    copyBtn.innerHTML = svg("check", 15);
     toast("Copied to clipboard");
     clearTimeout(row.copiedTimer);
-    row.copiedTimer = setTimeout(() => { copyBtn.classList.remove("done"); copyBtn.innerHTML = svg("copy", 16); }, 1400);
+    row.copiedTimer = setTimeout(() => { copyBtn.classList.remove("done"); copyBtn.innerHTML = svg("copy", 17); }, 1400);
   };
   const del = { label: "Delete", icon: "trash", danger: true, action: () => removeEntry(e, row) };
   const fixItem = (word, x, y) => ({
@@ -492,9 +643,8 @@ function entryRow(e, when, i, re, enter = true) {
   return row;
 }
 
-// Deleting waits until the toast has gone, so its Undo can put the row back. Deleting another
-// entry first finishes the one waiting.
-let pending = null; // { entry, row, timer }
+// Undoable row delete.
+let pending = null;
 
 function removeEntry(e, row) {
   commitDelete();
@@ -503,12 +653,11 @@ function removeEntry(e, row) {
   const hide = () => {
     if (pending?.row !== row) return;
     row.hidden = true;
-    syncDay(row); // and its day, if it was the day's last
+    syncDay(row);
   };
   if (reducedMotion()) { hide(); } else {
     setTimeout(() => {
       if (pending?.row !== row) return;
-      // Close the gap it leaves, then hide it.
       row.animate([{ height: `${row.offsetHeight}px` }, { height: "0px", paddingTop: "0px", paddingBottom: "0px" }],
         { duration: 200, easing: "ease-out" }).onfinish = hide;
     }, 200);
@@ -522,18 +671,19 @@ function commitDelete() {
   clearTimeout(pending.timer);
   pending = null;
   entries = entries.filter((x) => x.time !== entry.time);
-  const at = list.shown.indexOf(entry);
+  const at = list.shown.findIndex((e) => e.time === entry.time);
   if (at >= 0) {
     list.shown.splice(at, 1);
     if (at < list.rendered) list.rendered--;
   }
-  // Deleting another one at once can cut its exit short; the list isn't redrawn after.
   if (row.isConnected && !row.hidden) {
     row.getAnimations().forEach((a) => a.cancel());
     row.hidden = true;
     syncDay(row);
   }
   bridge.deleteEntry(entry.time);
+  if (!list.shown.length) renderHistory();
+  else renderAppFilter();
 }
 
 function undoDelete() {
@@ -542,7 +692,7 @@ function undoDelete() {
   clearTimeout(pending.timer);
   pending = null;
   hideToast();
-  if (!row.isConnected) { renderHistory(); return; } // the list was redrawn meanwhile
+  if (!row.isConnected) { renderHistory(); return; }
   row.getAnimations().forEach((a) => a.cancel());
   row.hidden = false;
   syncDay(row);
@@ -554,14 +704,12 @@ function syncDay(row) {
   group.parentElement.hidden = [...group.children].every((r) => r.hidden);
 }
 
-// A small menu at a point (or, with alignRight, ending at it). An item may have a `hint` on its
-// right, like a count.
-let menuOpener = null; // where focus goes back to when the menu closes
+// Floating Context Menu.
+let menuOpener = null;
 
 function openMenu(x, y, items, alignRight = false) {
   closeFix();
   const menu = $("[data-menu]");
-  // A row's buttons only show on hover or focus: focus goes back to the row itself.
   const active = document.activeElement;
   menuOpener = active?.closest?.(".entry") || active;
   if (menuOpener?.hasAttribute?.("aria-haspopup")) menuOpener.setAttribute("aria-expanded", "true");
@@ -581,8 +729,6 @@ function openMenu(x, y, items, alignRight = false) {
   menu.querySelector("button").focus();
 }
 
-// Puts a floating box at a point, kept inside the window and below the title bar (which drags
-// the window). Its layout size: the opening animation scales what getBoundingClientRect says.
 function place(el, x, y, alignRight = false) {
   const width = el.offsetWidth, height = el.offsetHeight;
   const top = TITLEBAR_H + 4;
@@ -591,8 +737,6 @@ function place(el, x, y, alignRight = false) {
   el.style.top = `${Math.max(top, Math.min(y, innerHeight - height - 8))}px`;
 }
 
-// With `refocus`, focus goes back to what opened the menu, if it was in the menu (Esc, Tab, an
-// item chosen from the keyboard), rather than being dropped on the page.
 function closeMenu(refocus = false) {
   const menu = $("[data-menu]");
   if (menu.hidden) return;
@@ -603,11 +747,8 @@ function closeMenu(refocus = false) {
   if (refocus && inside && menuOpener?.isConnected) menuOpener.focus({ preventScroll: true });
 }
 
-// Home: fixing a word from History. It goes in Words like one added there: "Rohid" -> "Rohit"
-// is a word with a "heard as", and a word that was only cased wrong ("json" -> "JSON") is a word
-// on its own, which Murmur listens for and writes as given.
-
-let fixFocus = null; // what had focus before, to go back to
+// Home: fixing a word from History.
+let fixFocus = null;
 
 function openFix(x, y, heard) {
   closeMenu();
@@ -641,14 +782,13 @@ function wireFix() {
     if (!word) { wordIn.focus(); return; }
     putWord(word, [heard]);
     closeFix(true);
-    toast(`Added “${short(word)}” to Words`, { action: "View", onAction: () => { showPage("words"); flashWord(word); } });
+    toast(`Added “${short(word)}” to Dictionary`, { action: "View", onAction: () => { showPage("words"); flashWord(word); } });
   });
   $("[data-fix-cancel]").onclick = () => closeFix(true);
   pop.addEventListener("keydown", (e) => { if (e.key === "Escape") { e.preventDefault(); closeFix(true); } });
 }
 
 // Settings: the shortcut.
-
 let recording = false;
 
 function setRecording(on) {
@@ -672,24 +812,109 @@ function onRecorded(json) {
   else if (r.ok) { showError(""); toast(`Shortcut set to ${r.hotkeyText}`); }
 }
 
-// About: speed test.
-
+// Speed test, Groq key editor, retry banner, and model downloads.
 let speedRunning = false;
+let retryRunning = false;
 
 function onSpeed(text) {
   speedRunning = false;
   $("[data-speed-result]").textContent = text;
   $("[data-speed-progress]").hidden = true;
-  $("[data-speed]").disabled = state.status !== "ready";
+  const hasAnyLocal = !!(state.models?.parakeet || state.models?.nemotron);
+  $("[data-speed]").disabled = state.status !== "ready" || !hasAnyLocal;
 }
 
-// Settings: the microphone, remembered by name. One that isn't plugged in stays chosen (it's
-// used again when it's back), and dictation uses the default meanwhile.
+function wireKeyEditor(id, name, save, test, signal) {
+  const el = suffix => $("[data-" + id + "-" + suffix + "]");
+  const panel = el("panel"), input = el("input"), check = el("test");
+  const hasKey = () => id === "gemini" ? state.geminiKey : state.hasCloudKey;
+  function message(text, ok) {
+    const status = el("status");
+    status.textContent = text;
+    status.hidden = !text;
+    status.classList.toggle("ok", !!ok);
+    status.classList.toggle("err", !ok && !!text);
+  }
+  function close() {
+    panel.hidden = true;
+    input.value = "";
+    input.type = "password";
+  }
+  el("toggle").onclick = () => {
+    if (!panel.hidden) return close();
+    panel.hidden = false;
+    el("reveal").innerHTML = svg("eye", 16);
+    message("");
+    input.placeholder = hasKey() ? "Test saved key or paste a replacement" : "Paste API key";
+    input.focus();
+  };
+  el("reveal").onclick = () => {
+    const show = input.type === "password";
+    input.type = show ? "text" : "password";
+    el("reveal").innerHTML = svg(show ? "eyeOff" : "eye", 16);
+  };
+  check.onclick = () => {
+    if (!input.value.trim() && !hasKey()) return message("Enter a key first.");
+    check.disabled = true;
+    check.textContent = "Testing…";
+    message("");
+    test(input.value.trim() || "__stored__");
+  };
+  signal?.connect(json => {
+    const r = JSON.parse(json);
+    check.disabled = false;
+    check.textContent = "Test key";
+    message(r.message, r.ok);
+  });
+  el("save").onclick = () => {
+    if (!input.value.trim()) return message("Paste a new key to save.");
+    save(input.value.trim());
+    close();
+    toast(name + " API key saved");
+  };
+  el("clear").onclick = () => {
+    save("");
+    close();
+    toast(name + " API key removed", { icon: "trash" });
+  };
+  input.onkeydown = e => {
+    if (e.key === "Enter") { e.preventDefault(); el("save").click(); }
+    if (e.key === "Escape") { e.preventDefault(); close(); }
+  };
+}
 
+function onRetryResult(json) {
+  const r = JSON.parse(json);
+  retryRunning = false;
+  $("[data-retry-go]").disabled = false;
+  $("[data-retry-dismiss]").disabled = false;
+  toast(r.message, { icon: r.ok ? "check" : "alert", ms: r.ok ? 2400 : 4000 });
+}
+
+function onModelProgress(json) {
+  const r = JSON.parse(json);
+  if (r.model !== "nemotron") return;
+  const meter = $("[data-download-meter]");
+  const txt = $("[data-download-text]");
+  meter.hidden = false;
+  $("i", meter).style.transform = `scaleX(${Math.max(0.02, (r.percent || 0) / 100)})`;
+  txt.textContent = r.stage === "verifying"
+    ? "Verifying checksum…"
+    : r.stage === "unpacking"
+      ? "Unpacking model…"
+      : `Downloading… ${r.percent}%`;
+}
+
+function onModelDownloadDone(json) {
+  const r = JSON.parse(json);
+  $("[data-download-meter]").hidden = true;
+  $("[data-download-text]").textContent = "";
+  toast(r.message, { icon: r.ok ? "check" : "alert", ms: r.ok ? 2600 : 5000 });
+}
+
+// Settings: microphones.
 let mics = { default: null, devices: [] };
 
-// `refresh` looks for microphones plugged in since, which restarts the audio system: only when
-// the list is opened.
 function loadMics(then, refresh = false) {
   bridge.microphones(refresh, (json) => { mics = JSON.parse(json); showMic(); if (then) then(); });
 }
@@ -699,7 +924,7 @@ function showMic() {
   const missing = chosen && !mics.devices.includes(chosen);
   $("[data-mic-name]").textContent = chosen || "System default";
   $("[data-mic]").title = chosen || mics.default || "";
-  if (micTest.on) return; // the test is saying how it's going
+  if (micTest.on) return;
   $("[data-mic-desc]").textContent = missing
     ? "Not connected right now, so Murmur is using the system default."
     : chosen ? "Murmur listens to this microphone." : "System default follows your Windows sound settings.";
@@ -711,7 +936,7 @@ function pickMic() {
   const pick = (name) => () => {
     setOption("microphone", name);
     showMic();
-    if (micTest.on) startMicTest(); // listen to the new one
+    if (micTest.on) startMicTest();
   };
   const items = [
     { label: mics.default ? `System default (${mics.default})` : "System default", icon: chosen ? null : "check", action: pick("") },
@@ -724,9 +949,7 @@ function pickMic() {
   openMenu(r.right, r.bottom + 6, items, true);
 }
 
-// Settings: start with Windows. Making the shortcut takes a moment, so the switch moves at once
-// and waits (disabled) for the result.
-
+// Start with Windows.
 function setStartup(on) {
   $$("[data-startup]").forEach((b) => { setSwitch(b, on); b.disabled = true; });
   bridge.setStartup(on);
@@ -738,12 +961,8 @@ function onStartup(error) {
   loadState();
 }
 
-// Words: the vocabulary and the dictionary as one list. A word is what Murmur writes; its
-// "heard as" are the dictionary entries that write it. A word on its own is a vocabulary term,
-// listened for and written exactly as given. Both settings stay as they were underneath, so
-// this only changes how they're shown and edited.
-
-const MAX_TERM = 100; // settings._terms
+// Lexicon: words & dictionary.
+const MAX_TERM = 100;
 
 function wordList(o = state.options) {
   const words = new Map();
@@ -753,9 +972,6 @@ function wordList(o = state.options) {
   return [...words.values()].sort((a, b) => byText(a.word, b.word));
 }
 
-// Adds a word, or saves `old` changed. A word that's there already in another case is taken
-// in (its spelling is corrected, its "heard as" kept), and a "heard as" another word had moves
-// here: Murmur can only write one thing for it.
 function putWord(word, heard, old = null) {
   const o = state.options, lower = word.toLowerCase();
   const all = wordList(o);
@@ -771,7 +987,6 @@ function putWord(word, heard, old = null) {
   if (absorbed.some((e) => e.term) || !heardAs.length) vocabulary.push(word);
   const dictionary = o.dictionary.filter(([h, w]) => !gone.has(w) && !unique.has(phraseKey(h)))
     .concat(heardAs.map((h) => [h, word]));
-  // A word whose only "heard as" moved stays, as a word on its own.
   all.forEach((e) => {
     if (!gone.has(e.word) && !e.term && !dictionary.some(([, w]) => w === e.word) && e.word.length <= MAX_TERM) {
       vocabulary.push(e.word);
@@ -781,7 +996,6 @@ function putWord(word, heard, old = null) {
 }
 
 function commitWords(vocabulary, dictionary) {
-  // The vocabulary first, so a word moving into it from the dictionary is never in neither.
   if (!sameList(vocabulary, state.options.vocabulary)) setOption("vocabulary", vocabulary);
   if (!sameList(dictionary, state.options.dictionary)) setOption("dictionary", dictionary);
   renderWords(true);
@@ -793,14 +1007,12 @@ function removeWord(e) {
   toast(`Removed “${short(e.word)}”`, { icon: "trash", action: "Undo", onAction: () => { commitWords(...before); flashWord(e.word); } });
 }
 
-// Lists aren't redrawn under a row being edited (state comes again after every dictation), nor
-// when what they show hasn't changed: Murmur echoes every change made here, and a redraw then
-// would drop the focus and the highlight on the row just saved.
 function renderWords(force = false) {
   const list = $("[data-word-list]");
   if (!force && $(".editing", list)) return;
   const learned = new Set(state.learnedWords || []);
   const words = wordList();
+  $("[data-words-count]").textContent = words.length.toLocaleString();
   const key = JSON.stringify([words, [...learned]]);
   if (!force && key === list.dataset.key) return;
   list.dataset.key = key;
@@ -820,8 +1032,8 @@ function wordRow(e, learned) {
     <div class="word-main"><span class="word-text"></span>${learned ? '<span class="badge" title="Learned from a fix you made">Learned</span>' : ""}</div>
     <div class="word-heard"></div>
     <div class="row-actions">
-      <button class="icon-btn" data-act="edit" title="Edit">${svg("edit", 16)}</button>
-      <button class="icon-btn danger" data-act="remove" title="Remove">${svg("trash", 16)}</button>
+      <button class="icon-btn" data-act="edit" title="Edit">${svg("edit", 15)}</button>
+      <button class="icon-btn danger" data-act="remove" title="Remove">${svg("trash", 15)}</button>
     </div>`;
   $(".word-text", row).textContent = e.word;
   $(".word-heard", row).textContent = heardText(e.heard);
@@ -835,14 +1047,14 @@ function wordRow(e, learned) {
 }
 
 function editWord(row, e) {
-  renderWords(true); // one row edited at a time
+  renderWords(true);
   row = $(`.word[data-word="${CSS.escape(e.word)}"]`, $("[data-word-list]"));
   const form = document.createElement("form");
   form.className = "word editing";
   form.innerHTML = `
     <input class="field" data-word maxlength="${MAX_TERM}" spellcheck="false" aria-label="Word or name">
     <input class="field" data-heard maxlength="200" spellcheck="false" placeholder="Heard as (optional)" aria-label="Heard as, optional" title="Separate several with commas.">
-    <div class="row-actions"><button type="button" class="btn ghost" data-act="cancel">Cancel</button><button type="submit" class="btn">Save</button></div>`;
+    <div class="row-actions"><button type="button" class="btn ghost sm" data-act="cancel">Cancel</button><button type="submit" class="btn primary sm">Save</button></div>`;
   const wordIn = $("[data-word]", form), heardIn = $("[data-heard]", form);
   wordIn.value = e.word;
   heardIn.value = e.heard.join(", ");
@@ -861,7 +1073,6 @@ function editWord(row, e) {
   wordIn.select();
 }
 
-// Shows where a word is in the list (after adding it, say), with a brief highlight.
 function flashWord(word, highlight = true) {
   const row = $$(".word", $("[data-word-list]")).find((r) => r.dataset.word === word);
   if (!row) return;
@@ -883,8 +1094,7 @@ function wireWords() {
   });
 }
 
-// Words: snippets, [say, type] pairs. Saying a phrase that's already there replaces it.
-
+// Lexicon: snippets.
 function putSnippet(say, text, old = null) {
   const k = phraseKey(say);
   const pairs = state.options.snippets.filter(([f]) => phraseKey(f) !== k && f !== old?.[0]).concat([[say, text]]);
@@ -894,7 +1104,6 @@ function putSnippet(say, text, old = null) {
 
 function removeSnippet(pair) {
   const before = state.options.snippets;
-  // By value: the row may be older than the state (it's only redrawn when the list changes).
   setOption("snippets", before.filter((p) => p[0] !== pair[0] || p[1] !== pair[1]));
   renderSnippets(true);
   toast(`Removed “${short(pair[0])}”`, { icon: "trash", action: "Undo", onAction: () => { setOption("snippets", before); renderSnippets(true); } });
@@ -904,6 +1113,7 @@ function renderSnippets(force = false) {
   const list = $("[data-pair-list]", $("[data-snippets]"));
   if (!force && $(".editing", list)) return;
   const pairs = [...state.options.snippets].sort((a, b) => byText(a[0], b[0]));
+  $("[data-snippets-count]").textContent = pairs.length.toLocaleString();
   const key = JSON.stringify(pairs);
   if (!force && key === list.dataset.key) return;
   list.dataset.key = key;
@@ -917,8 +1127,8 @@ function snippetRow(pair) {
   row.className = "pair";
   row.innerHTML = `<span class="pair-from"></span><span class="pair-arrow">${svg("arrow", 14)}</span><span class="pair-to"></span>
     <div class="row-actions">
-      <button class="icon-btn" data-act="edit" title="Edit">${svg("edit", 16)}</button>
-      <button class="icon-btn danger" data-act="remove" title="Remove">${svg("trash", 16)}</button>
+      <button class="icon-btn" data-act="edit" title="Edit">${svg("edit", 15)}</button>
+      <button class="icon-btn danger" data-act="remove" title="Remove">${svg("trash", 15)}</button>
     </div>`;
   $(".pair-from", row).textContent = say;
   $(".pair-to", row).textContent = text;
@@ -939,8 +1149,8 @@ function editSnippet(row, pair) {
   form.className = "pair editing";
   form.innerHTML = `<input class="field" data-from maxlength="200" spellcheck="false" aria-label="When I say">
     <span class="pair-arrow">${svg("arrow", 14)}</span>
-    <textarea class="field" data-to rows="1" maxlength="5000" spellcheck="false" aria-label="Type"></textarea>
-    <div class="row-actions"><button type="button" class="btn ghost" data-act="cancel">Cancel</button><button type="submit" class="btn" title="Save (Ctrl+Enter)">Save</button></div>`;
+    <textarea class="field" data-to rows="1" maxlength="5000" spellcheck="false" aria-label="Text to insert"></textarea>
+    <div class="row-actions"><button type="button" class="btn ghost sm" data-act="cancel">Cancel</button><button type="submit" class="btn primary sm" title="Save (Ctrl+Enter)">Save</button></div>`;
   const from = $("[data-from]", form), to = $("[data-to]", form);
   from.value = pair[0];
   to.value = pair[1];
@@ -959,7 +1169,6 @@ function editSnippet(row, pair) {
   from.focus();
 }
 
-// A snippet's text can have line breaks: Enter adds one there, and Ctrl+Enter saves.
 function wireSnippetText(to, save) {
   to.addEventListener("keydown", (e) => { if (e.key === "Enter" && e.ctrlKey) { e.preventDefault(); save(); } });
   to.addEventListener("input", () => { to.style.height = "auto"; to.style.height = `${to.scrollHeight + 2}px`; });
@@ -982,42 +1191,41 @@ function wireSnippets() {
   wireSnippetText(to, add);
 }
 
-// Settings: clearing history asks first, in place.
-
+// Clear history inline confirm.
 function confirmClear(on, focus = true) {
   $("[data-clear-idle]").hidden = on;
   $("[data-clear-confirm]").hidden = !on;
   const n = entries.length;
   $("[data-clear-desc]").textContent = on
     ? `Delete all ${n.toLocaleString()} ${n === 1 ? "dictation" : "dictations"}? This can't be undone.`
-    : "Deletes every dictation saved on this PC. This can't be undone.";
+    : "Export as Markdown or plain text, or delete saved dictations.";
   if (focus) (on ? $("[data-clear-cancel]") : $("[data-clear]")).focus();
 }
 
-// The level meter: for the first-run checklist on Home (until it has heard you), and the
-// microphone test in Settings (for a few seconds). The mic is only open while one is on screen.
-
+// First-run checklist & live mic level meter.
 const setup = { mic: false, try: false };
 const micTest = { on: false, timer: null, heard: 0 };
 const MIC_TEST_MS = 10000;
-let micCheck = "off"; // off, starting or on
-let micRun = 0; // which start the answer is for
+let micCheck = "off";
+let micRun = 0;
 
 function renderSetup() {
   const card = $("[data-setup]");
-  card.hidden = state.options.onboarded !== false;
+  card.hidden = state.options.onboarded !== false || state.paused;
+  $("[data-stats]").hidden = !card.hidden && !entries.length;
   const done = { ...setup, startup: !!state.startup };
   $$("[data-step]", card).forEach((step) => {
     const on = done[step.dataset.step];
     step.classList.toggle("done", on);
     $(".step-mark", step).innerHTML = on ? svg("check", 13) : `<span>${$$("[data-step]", card).indexOf(step) + 1}</span>`;
   });
-  $("[data-setup-title]").textContent = Object.values(done).every(Boolean) ? "You're all set" : "Get set up";
+  $("[data-setup-title]").textContent = setup.mic && setup.try ? "You’re all set" : "Get set up";
+  $("[data-setup-close]").textContent = setup.mic && setup.try ? "Done" : "Skip setup";
   syncMicCheck();
 }
 
 const pageOn = (name) => $(`[data-page="${name}"]`).classList.contains("active");
-const setupListening = () => !$("[data-setup]").hidden && !setup.mic && pageOn("home");
+const setupListening = () => !$("[data-setup]").hidden && !setup.mic && !state.paused && pageOn("home");
 
 function syncMicCheck(restart = false) {
   const want = document.visibilityState === "visible" && (setupListening() || (micTest.on && pageOn("settings")));
@@ -1025,7 +1233,7 @@ function syncMicCheck(restart = false) {
     micCheck = "starting";
     const run = ++micRun;
     bridge.startMicCheck((ok) => {
-      if (run !== micRun) return; // stopped or restarted meanwhile; that call says what's next
+      if (run !== micRun) return;
       micCheck = ok ? "on" : "off";
       if (ok) return;
       const text = "Couldn't open the microphone. Check Windows microphone access.";
@@ -1082,14 +1290,23 @@ function onMicLevel(level) {
     setup.mic = true;
     $("[data-mic-check]").textContent = "Sounds good. Murmur can hear you.";
     $("[data-meter]").style.transform = "scaleX(1)";
-    // Let the meter settle, then let go of the mic.
     setTimeout(renderSetup, 1200);
   }
 }
 
 // Navigation and wiring.
+const PAGES = ["home", "words", "settings", "about", "snippets"];
 
-const PAGES = ["home", "words", "settings", "about"];
+function showCategory(name) {
+  if (name !== "general") {
+    stopMicTest();
+    if (recording) { bridge.cancelHotkey(); setRecording(false); }
+  }
+  confirmClear(false, false);
+  setRadios($('[data-radios="category"]'), name);
+  $$("[data-category]").forEach((el) => { el.hidden = el.dataset.category !== name; });
+  $("main").scrollTop = 0;
+}
 
 function showPage(name) {
   closeMenu();
@@ -1108,17 +1325,30 @@ function showPage(name) {
 
 function wire() {
   $$("[data-window]").forEach((b) => (b.onclick = () => bridge.window(b.dataset.window)));
-  // No zooming (Ctrl+wheel, or a touchpad pinch): Windows' hit test of the title bar and its
-  // buttons is in unzoomed pixels (ui/frame.py), so a zoomed page's buttons would drag instead.
   addEventListener("wheel", (e) => { if (e.ctrlKey) e.preventDefault(); }, { passive: false });
   addEventListener("blur", () => {
     document.documentElement.classList.add("inactive");
-    // A new shortcut is only taken while this window has focus: the hook takes every key from
-    // every app while recording, and one pressed in another app (Ctrl+C) isn't meant for it.
     if (recording) { bridge.cancelHotkey(); setRecording(false); }
   });
   addEventListener("focus", () => document.documentElement.classList.remove("inactive"));
   $$("[data-nav]").forEach((b) => (b.onclick = () => showPage(b.dataset.nav)));
+
+  wireRadios($('[data-radios="category"]'), showCategory);
+  showCategory("general");
+  $$('[data-radios="theme"]').forEach((group) => wireRadios(group, (theme) => bridge.setTheme(theme)));
+  $("[data-status-toggle]").onclick = () => {
+    if (state.status === "ready" || state.paused) {
+      bridge.setPaused(!state.paused);
+    }
+  };
+  $("[data-resume]").onclick = () => bridge.setPaused(false);
+  $("[data-engine-chip]").onclick = () => { showPage("settings"); showCategory("engine"); };
+  $("[data-edit-shortcut]").onclick = () => {
+    showPage("settings");
+    showCategory("general");
+    $("[data-change]").focus();
+  };
+
   let debounce;
   const search = () => { limit = PAGE; renderHistory(); };
   $("[data-search]").addEventListener("input", () => { clearTimeout(debounce); debounce = setTimeout(search, 120); });
@@ -1126,13 +1356,14 @@ function wire() {
     if (e.key === "Escape") { e.target.value = ""; search(); e.target.blur(); }
   });
   $("[data-app-filter]").onclick = pickApp;
+
   document.addEventListener("keydown", (e) => {
+    if ($("[data-practice-dialog]").open) return;
     if (e.ctrlKey && e.key.toLowerCase() === "f") {
       e.preventDefault();
       showPage("home");
       $("[data-search]").focus();
     }
-    // Ctrl+1 to 4 go to the pages in the sidebar.
     const page = e.ctrlKey && !e.shiftKey && !e.altKey && PAGES[Number(e.key) - 1];
     if (page) {
       e.preventDefault();
@@ -1145,6 +1376,7 @@ function wire() {
       undo();
     }
   });
+
   $("[data-change]").onclick = () => { showError(""); setRecording(true); bridge.recordHotkey(); };
   $("[data-cancel]").onclick = () => { bridge.cancelHotkey(); setRecording(false); };
   $("[data-reset]").onclick = () => { showError(""); bridge.resetHotkey(); toast("Shortcut set to Right Ctrl"); };
@@ -1155,11 +1387,30 @@ function wire() {
     $("[data-speed-result]").textContent = "Transcribing a sample recording…";
     bridge.speedTest();
   };
-  wireRadios($('[data-radios="theme"]'), (theme) => bridge.setTheme(theme));
+
+  wireRadios($('[data-radios="engine_mode"]'), (v) => setOption("engine_mode", v));
+  wireRadios($('[data-radios="cleanup_style"]'), (v) => setOption("cleanup_style", v));
+  wireRadios($('[data-radios="cloud_model"]'), (v) => setOption("cloud_model", v));
+  wireRadios($('[data-radios="language"]'), (v) => setOption("language", v));
+  wireRadios($('[data-radios="offline_model"]'), (v) => setOption("offline_model", v));
+  wireRadios($('[data-radios="keep_history"]'), (v) => setOption("keep_history", v));
+
+  wireRadios($('[data-radios="provider"]'), v => setOption("provider", v));
+
+
+  // Pending failed-recording retry banner.
+  $("[data-retry-go]").onclick = () => {
+    retryRunning = true;
+    $("[data-retry-go]").disabled = true;
+    $("[data-retry-dismiss]").disabled = true;
+    bridge.retryFailed();
+  };
+  $("[data-retry-dismiss]").onclick = () => bridge.dismissRetry();
+  $("[data-download-nemotron]").onclick = () => bridge.downloadModel("nemotron");
+
   $$("[data-startup]").forEach((b) => (b.onclick = () => setStartup(!isOn(b))));
   $("[data-mic]").onclick = () => loadMics(pickMic, true);
   $("[data-mic-test]").onclick = () => (micTest.on ? stopMicTest() : startMicTest());
-  wireRadios($('[data-radios="keep_history"]'), (v) => setOption("keep_history", v));
   wireWords();
   wireSnippets();
   wireFix();
@@ -1176,19 +1427,32 @@ function wire() {
   $("[data-folder]").onclick = () => bridge.openDataFolder();
   $("[data-log]").onclick = () => bridge.openLog();
   $$("[data-link]").forEach((b) => (b.onclick = () => bridge.openLink(b.dataset.link)));
-  $("[data-resume]").onclick = () => bridge.setPaused(false);
   $("[data-setup-close]").onclick = () => { setOption("onboarded", true); renderSetup(); };
   document.addEventListener("visibilitychange", () => syncMicCheck());
   $("[data-greeting]").textContent = greeting();
-  // The try-it box is one line and grows with what's dictated into it.
+
+  const practice = $("[data-practice-dialog]");
   const tryBox = $("[data-try]");
-  tryBox.addEventListener("input", () => {
-    tryBox.style.height = "auto";
-    tryBox.style.height = `${tryBox.scrollHeight}px`;
-    if (tryBox.value.trim() && !setup.try) { setup.try = true; renderSetup(); }
-  });
-  // The row menu and the fix box close on any click outside them, Esc, scrolling or leaving the
-  // window.
+  const copyPractice = $("[data-practice-copy]");
+  $("[data-practice]").onclick = () => {
+    practice.showModal();
+    tryBox.focus();
+  };
+  $("[data-practice-close]").onclick = () => practice.close();
+  practice.onclose = () => {
+    tryBox.value = "";
+    copyPractice.disabled = true;
+  };
+  tryBox.oninput = () => {
+    copyPractice.disabled = !tryBox.value.trim();
+    if (!copyPractice.disabled && !setup.try) { setup.try = true; renderSetup(); }
+  };
+  copyPractice.onclick = () => {
+    bridge.copy(tryBox.value);
+    practice.close();
+    toast("Copied to clipboard");
+  };
+
   document.addEventListener("mousedown", (e) => {
     if (!e.target.closest("[data-menu]")) closeMenu();
     if (!e.target.closest("[data-fix], [data-menu]")) closeFix();
@@ -1206,7 +1470,6 @@ function wire() {
   });
   $("main").addEventListener("scroll", () => { closeMenu(); closeFix(); });
   window.addEventListener("blur", closeMenu);
-  // No browser context menu or file drops in an app window.
   document.addEventListener("contextmenu", (e) => { if (!e.target.closest("textarea, input")) e.preventDefault(); });
   document.addEventListener("dragover", (e) => e.preventDefault());
   document.addEventListener("drop", (e) => e.preventDefault());
@@ -1214,12 +1477,17 @@ function wire() {
 
 function connect(b) {
   bridge = b;
+  wireKeyEditor("groq", "Groq", k => bridge.setGroqApiKey(k), k => bridge.testGroqApiKey(k), bridge.groqTestResult);
+  wireKeyEditor("gemini", "Gemini", k => bridge.setGeminiApiKey(k), k => bridge.testGeminiApiKey(k), bridge.geminiTestResult);
   b.stateChanged.connect(loadState);
   b.historyChanged.connect(loadHistory);
   b.hotkeyRecorded.connect(onRecorded);
   b.speedResult.connect(onSpeed);
   b.startupChanged.connect(onStartup);
   b.micLevel.connect(onMicLevel);
+  b.retryResult?.connect(onRetryResult);
+  b.modelProgress?.connect(onModelProgress);
+  b.modelDownloadDone?.connect(onModelDownloadDone);
   b.maximizedChanged.connect((on) => {
     document.documentElement.classList.toggle("maximized", on);
     $('[data-window="maximize"]').title = on ? "Restore" : "Maximize";
@@ -1229,18 +1497,22 @@ function connect(b) {
   loadHistory();
 }
 
-// Outside Murmur (opened in a browser while designing), use sample data.
+// Standalone browser preview bridge.
 function sampleBridge() {
   const signal = () => {
     const slots = [];
     return { connect: (f) => slots.push(f), emit: (...a) => slots.forEach((f) => f(...a)) };
   };
   const stateChanged = signal(), startupChanged = signal(), micLevel = signal();
+  let geminiKey = false;
+  const geminiTestResult = signal(), groqTestResult = signal(), retryResult = signal(), modelProgress = signal(), modelDownloadDone = signal();
   let micTimer = null;
   const light = matchMedia("(prefers-color-scheme: light)");
   const params = new URLSearchParams(location.search);
-  let theme = "system", startup = false, paused = params.has("paused");
+  let theme = params.get("theme") || "system", startup = false, paused = params.has("paused"), hasCloudKey = true, maskedKey = "gsk_4k••••9x2Q";
   const options = {
+    private_mode: false, provider: "groq", engine_mode: "hybrid", cleanup_style: "smart", cloud_model: "accurate", auto_adapt_tone: true,
+    language: "en", offline_model: "auto",
     remove_fillers: true, digits: true, voice_commands: true, sounds: false, save_memory: false, show_bar: true, microphone: "", onboarded: !params.has("setup"), keep_history: "forever",
     vocabulary: ["Kubernetes", "Wispr Flow", "Supabase", "QWebEngine", "JSON"], learn_fixes: true,
     dictionary: [["sherpa onnx", "sherpa-onnx"], ["rohid", "Rohit"], ["anirud", "Anirudh"], ["a nirudh", "Anirudh"]],
@@ -1250,29 +1522,44 @@ function sampleBridge() {
   light.addEventListener("change", () => stateChanged.emit());
   const now = Date.now(), m = 60000, d = 86400000;
   const sample = params.has("setup") ? [] : [
-    [now - 2 * m, "Can you send me the slides before the meeting at 3:30 PM? I want to go through them once.", 7200, "chrome.exe"],
-    [now - 15 * m, "The build is failing because the model path is wrong. Let me fix it and push again.", 6100, "Code.exe"],
-    [now - 50 * m, "Book a table for four at 8 PM tomorrow.", 2900, "WhatsApp.exe"],
-    [now - d - 8 * m, "Remind me to pay the electricity bill of ₹2,450 on Monday.", 4100, "chrome.exe"],
-    [now - d - 70 * m, "Hey, I pushed the Windows version of Murmur to GitHub. Try it out and tell me what you think, Anirud.", 6500, "Discord.exe"],
-    [now - 3 * d, "Meeting notes: ship the settings page, then the shortcut picker, then the new bar.", 6800, "notepad.exe"],
-  ].map(([time, text, audioMs, app]) => ({ time, text, audioMs, app }));
+    [now - 2 * m, "Can you send me the slides before the meeting at 3:30 PM? I want to go through them once.", 7200, "chrome.exe", "Cloud · Smart AI"],
+    [now - 15 * m, "The build is failing because the model path is wrong. Let me fix it and push again.", 6100, "Code.exe", "Voice Edit"],
+    [now - 50 * m, "Book a table for four at 8 PM tomorrow.", 2900, "WhatsApp.exe", "Offline · Parakeet v2"],
+    [now - d - 8 * m, "Remind me to pay the electricity bill of ₹2,450 on Monday.", 4100, "chrome.exe", "Cloud · Smart AI"],
+    [now - d - 70 * m, "Hey, I pushed the Windows version of Murmur to GitHub. Try it out and tell me what you think, Anirudh.", 6500, "Discord.exe", "Cloud · Smart AI"],
+    [now - 3 * d, "Let’s review the Windows build before we send it out for testing.", 6800, "notepad.exe", "Offline · Nemotron 3.5"],
+  ].map(([time, text, audioMs, app, source]) => ({ time, text, audioMs, app, source }));
   const stats = () => (sample.length
-    ? { words: 1842, wpm: 152, dictations: 64, streak: 2, timesFaster: 3.8, minutesSaved: 34 }
+    ? { words: 1842, wpm: 152, dictations: 64, streak: 5, timesFaster: 3.8, minutesSaved: 34 }
     : { words: 0, wpm: 0, dictations: 0, streak: 0, timesFaster: 0, minutesSaved: 0 });
   return {
     stateChanged, historyChanged: signal(), hotkeyRecorded: signal(), speedResult: signal(), maximizedChanged: signal(), startupChanged, micLevel,
+    geminiTestResult, groqTestResult, retryResult, modelProgress, modelDownloadDone,
     state: (cb) => cb(JSON.stringify({
       hotkey: ["Right Ctrl"], hotkeyText: "Right Ctrl", isDefaultHotkey: true, status: "ready", statusText: "Ready",
-      version: "0.3.0", model: "NVIDIA Parakeet TDT 0.6B v2 (int8)", loadSecs: 2.7, lastLatencyMs: 140,
+      version: "0.4.0", model: hasCloudKey && options.engine_mode === "hybrid" ? "Groq Whisper v3 + Smart AI (Qwen 3.8 27B)" : "NVIDIA Parakeet TDT 0.6B v2 (int8)",
+      offlineModelLabel: "NVIDIA Parakeet TDT 0.6B v2 (int8)",
+      cloudActive: !options.private_mode && (options.provider === "groq" ? hasCloudKey : geminiKey) && options.engine_mode === "hybrid",
+      route: options.provider, geminiKey, hasCloudKey, maskedKey,
+      quota: { stt: hasCloudKey ? 1984 : null, llm: hasCloudKey ? 992 : null },
+      lastSource: hasCloudKey ? "Cloud · Whisper v3 + Smart" : "Offline · Parakeet v2",
+      pendingRetryMs: null,
+      models: { parakeet: true, nemotron: true, loaded: "parakeet", downloading: null },
+      loadSecs: 2.5, lastLatencyMs: 140,
       dataDir: "C:\\Users\\you\\.murmur", theme, resolvedTheme: resolved(), startup, options, paused,
       learnedWords: ["Rohit", "JSON"].filter((w) => options.vocabulary.includes(w) || options.dictionary.some(([, x]) => x === w)),
     })),
     setOption(key, value, cb) { options[key] = JSON.parse(value); setTimeout(() => stateChanged.emit()); cb?.(true); },
+    setGeminiApiKey(k) { geminiKey = !!k.trim(); stateChanged.emit(); },
+    testGeminiApiKey() { geminiTestResult.emit(JSON.stringify({ ok: false, message: "Test in the desktop app." })); },
+    setGroqApiKey(k) { hasCloudKey = !!k.trim(); maskedKey = hasCloudKey ? `${k.slice(0, 6)}••••${k.slice(-4)}` : "Not set"; stateChanged.emit(); },
+    testGroqApiKey() { setTimeout(() => groqTestResult.emit(JSON.stringify({ ok: true, message: "Connected in 142 ms · Whisper v3 + Smart AI ready" })), 400); },
+    retryFailed() { setTimeout(() => retryResult.emit(JSON.stringify({ ok: true, message: "Recovered and copied to clipboard" })), 400); },
+    dismissRetry() { stateChanged.emit(); },
+    downloadModel() { setTimeout(() => modelDownloadDone.emit(JSON.stringify({ model: "nemotron", ok: true, message: "Nemotron 3.5 ready" })), 400); },
     setTheme(t) { theme = t; stateChanged.emit(); },
     themeShown() {}, window() {},
     setPaused(p) { paused = p; stateChanged.emit(); },
-    // A pretend voice for the mic check: a few seconds of quiet, then talking.
     startMicCheck(cb) {
       clearInterval(micTimer);
       const t0 = Date.now();
@@ -1291,7 +1578,12 @@ function sampleBridge() {
     })),
     exportHistory: (cb) => setTimeout(() => cb(`Exported ${sample.length} dictations`), 300),
     clearHistory() { sample.length = 0; this.historyChanged.emit(); },
-    copy() {}, deleteEntry() {}, recordHotkey() {}, cancelHotkey() {}, resetHotkey() {},
+    deleteEntry(time) {
+      const at = sample.findIndex((entry) => entry.time === time);
+      if (at !== -1) sample.splice(at, 1);
+      this.historyChanged.emit();
+    },
+    copy() {}, recordHotkey() {}, cancelHotkey() {}, resetHotkey() {},
     speedTest() {}, openDataFolder() {}, openLog() {}, openLink() {},
   };
 }

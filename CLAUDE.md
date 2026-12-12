@@ -1,7 +1,10 @@
 # Murmur Desktop
 
-Private, on-device voice typing for Windows (Wispr Flow style). Windows companion to the Android
-app at github.com/rohitsinghcoder/Murmur; keep behaviour in parity with its Kotlin sources.
+Hybrid AI + private on-device voice typing for Windows (Wispr Flow style): Groq Cloud
+(`whisper-large-v3` ↔ `whisper-large-v3-turbo` + `qwen/qwen3.8-27b` Smart AI cleanup + Voice-Edit)
+with automatic on-device fallback via NVIDIA Parakeet TDT 0.6B v2 or NVIDIA Nemotron 3.5 ASR 0.6B.
+Windows companion to the Android app at github.com/rohitsinghcoder/Murmur; keep behaviour in parity
+with its Kotlin sources.
 
 ## Run
 - `.venv\Scripts\python -m murmur`: tray app. `python -m murmur.console`: terminal test.
@@ -17,12 +20,46 @@ app at github.com/rohitsinghcoder/Murmur; keep behaviour in parity with its Kotl
 - UI check without a screen: show the window off-screen and `view.grab()` it (works for
   WebEngine too), pointing `history.DIR/FILE` at a temp dir with sample entries.
 
-## Speech model
-- NVIDIA Parakeet TDT 0.6B v2 int8 (offline, not streaming) via sherpa-onnx 1.13.8 on CPU, 4
-  threads, feat_dim 128, model_type nemo_transducer, modified_beam_search (hotwords need it; a
-  greedy recognizer as well would load the model twice). RTF ~0.10 on a Ryzen 5 4600H. Chosen over the
-  Android app's Nemotron streaming model: much better punctuation, and streaming split sentences
-  at pauses ("like. Be something"). Live text isn't shown on Windows by design.
+## Current speech architecture
+
+- `recording.py` owns per-press release and cancellation plus the shared microphone loop.
+  `dictation.py` orchestrates delivery in start order. `providers.py` routes explicit choices,
+  merges segments and retries failed ranges. `gemini.py` implements Google REST and Live.
+- `private_mode` bypasses cloud, cursor text, learning, recording recovery and history for new
+  dictations. `cleanup_style=exact` returns the recognizer output. `indic.py` handles rupees,
+  dates and optional Hinglish. Check the original destination before sending input.
+- Run `scripts/bench_providers.py` locally. Only use `--cloud` for recordings intended for upload.
+
+## Speech models & Hybrid Cloud
+- **Hybrid Cloud (default when a Groq API key is set):**
+  - Instant 0 ms Ready (no local model loaded at startup; local model loads on demand for offline
+    fallback or speed tests). TLS pre-warming on dictation start (`groq_client.py`).
+  - STT: `whisper-large-v3` ↔ `whisper-large-v3-turbo` with per-model 429 cooldown caching,
+    live remaining quota tracking, RMS silence trimming & quiet-voice normalization, WAV (<= 8 s)
+    or in-memory MP3 (> 8 s) via `soundfile` (`audio_encode.py`), progressive chunking (>18 s /
+    >30 s), and Whisper hallucination guards.
+  - Smart AI cleanup: `qwen/qwen3.8-27b` (`reasoning_effort="none"`) ↔ `openai/gpt-oss-20b`
+    (`reasoning_effort="low"`, `include_reasoning=false`), styles `smart` / `polish` / `exact`,
+    per-app tone adaptation (`auto_adapt_tone`), cursor context (120 chars before caret, never
+    passwords), and Words/dictionary context.
+  - In-place Voice-Edit: when text is highlighted in any non-password field (`spacing.CaretReader.start_context`),
+    the pill glows violet (`pill.set_voice_edit(True)`), sends `<selected_text>` + spoken
+    `<instruction>` to `groq_client.apply_voice_edit`, and pastes directly over the selection.
+  - Automatic offline fallback on network/API failure + failed-recording recovery cache
+    (`retry_cache.py`: `~/.murmur/last_failed-*.dpapi`, 1-click Retry on Home).
+  - Encrypted API key storage (`secrets.py`): Windows DPAPI (`CryptProtectData`) in
+    `~/.murmur/secrets.json` (never in `settings.json`, never logged, never returned in plaintext
+    to the web page).
+- **Local models (offline-only mode & automatic fallback):**
+  - **NVIDIA Parakeet TDT 0.6B v2 int8** (default for English): offline transducer via sherpa-onnx
+    1.13.8 on CPU, 4 threads, feat_dim 128, model_type nemo_transducer, modified_beam_search
+    (hotwords need it). RTF ~0.10 on Ryzen 5 4600H.
+  - **NVIDIA Nemotron 3.5 ASR Streaming 0.6B (1120 ms, int8)** (`offline_model="nemotron"` or
+    `"auto"` for Hindi / Auto-detect): 40 languages incl. English & Hindi, streamed live while
+    talking (`engine.NemotronStream`), ~802 MB peak RAM, RTF ~0.23. Fetched via
+    `scripts/fetch_model.py nemotron-3.5` or in Settings (`model_download.py`).
+  - Note: NVIDIA Nemotron 3.5 Transcribe 30B-A4B (SALM, ~34B total) needs ~21 GB (`IQ4_NL`) or
+    ~15.6+ GB (`Q2_0` + KV cache) and does not fit in 16 GB system RAM / 4 GB VRAM on this laptop.
 - `dictation.Session` hides the latency: background transcription at every 0.3 s pause (used if
   nothing was said after it), and at the release if speech ended 0.1 s before it (`stopping`),
   and pieces finished at pauses once 5 s is open (the pause needed shrinks from 0.35 s to 0.15 s
@@ -52,8 +89,16 @@ app at github.com/rohitsinghcoder/Murmur; keep behaviour in parity with its Kotl
   no plain sentence changed. Above 1.5, sound-alikes ("cloud" -> "Claude") got through.
 
 ## Layout (`murmur/`)
-- `engine.py`: loads the model; `tokens()` returns (text piece, seconds) pairs.
-  `dictation.py`: mic loop (after `DictationService.runSession`) and `Session`.
+- `groq_client.py`: Groq Cloud STT (`whisper-large-v3` ↔ `whisper-large-v3-turbo`), Smart AI
+  cleanup (`qwen/qwen3.8-27b` ↔ `openai/gpt-oss-20b`), in-place Voice-Edit, 429 cooldowns, live
+  quota tracking, TLS keep-alive pool, hallucination & assistant-reply guards.
+- `secrets.py`: Windows DPAPI (`CryptProtectData`) encrypted Groq and Gemini keys in `~/.murmur/secrets.json`.
+- `audio_encode.py`: RMS silence trimming, quiet-voice normalization, WAV (<= 8 s) & in-memory MP3 (> 8 s).
+- `retry_cache.py`: saves failed recording WAV + metadata (`~/.murmur/last_failed.*`) for 1-click retry.
+- `model_download.py`: SHA-256 verified downloads for Parakeet v2 and Nemotron 3.5 ASR 0.6B.
+- `engine.py`: loads one local model at a time — Parakeet TDT 0.6B v2 (`tokens()`) or Nemotron 3.5
+  ASR Streaming 0.6B (`NemotronStream`, `transcribe_nemotron()`).
+  `dictation.py`: session orchestration, `Session` (Parakeet), offline fallback and delivery.
 - `cleanup.py`, `numbers.py`: line-for-line ports of `Cleanup.kt`, `Numbers.kt` (Android commit
   47e85ab), plus `numbers.tidy_digits` for numbers the model already writes as digits (3.30pm,
   500 rupees). `tests/test_android.py` is the Android app's own CleanupTest/NumbersTest: when the
@@ -117,7 +162,7 @@ app at github.com/rohitsinghcoder/Murmur; keep behaviour in parity with its Kotl
   reads agree. `learn.learning`: non-word fixes go in the dictionary at once, real-word ones in
   the vocabulary the second time; undo from the pill rejects for good. What was learned is kept
   in settings `learned_words` (not pruned, so undoing a removal keeps the mark; `learn.marked`
-  shows only those still there) for the Words page's Learned tag. Murmur's own window is
+  shows only those still there) for the Dictionary page's Learned tag. Murmur's own window is
   never read (it answers on the UI thread). VS Code shows text only with screen reader support.
   In Claude (Electron) the pasted text wasn't found about half the time (Oct 2026); the log now
   says why (`_mismatch`, lengths only), and no-break/zero-width spaces are normalised (`_nl`).
@@ -135,29 +180,23 @@ app at github.com/rohitsinghcoder/Murmur; keep behaviour in parity with its Kotl
   `HISTORY_DELAY_MS` (after the bar's check mark) and only while the window shows;
   `history.load()` is cached by file stamp. Ctrl+wheel zoom is blocked (frame.py's hit test is
   in unzoomed px); recording a hotkey stops when the window loses focus.
-- Pages: Home (checklist first, stats hidden until a dictation, history with an app filter and
-  sticky day labels), Words, Settings, About (Ctrl+1..4). A click on a history row doesn't copy
-  (so a word can be selected); right-click > "Fix …" adds it to Words. Words shows the
-  vocabulary and dictionary as one list: a word is a dictionary write side, its "heard as" the
-  pairs writing it; a word alone is a vocabulary term (`putWord` in app.js keeps both settings
-  as they were). Removing words/snippets/history has Undo (toast, Ctrl+Z). Links open only by
-  name (`Bridge.openLink`, `window.LINKS`); Murmur never checks for updates by itself.
-- Design: dark zinc neutrals, one accent (#e07a50, burnt orange), Geist + Geist Mono (bundled),
-  Phosphor icons (generated `icons.js`), no gradients/glows, no purple. Logo is an M made of five
-  waveform bars, middle bar in the accent; drawn in both `style.logo_image` and `app.js` LOGO.
-- Themes: settings `theme` is system/light/dark; System follows Windows via Qt's
-  `colorSchemeChanged`. Colours are tokens in `style.css` per `[data-theme]`; never hardcode one
-  in a rule. Dark shows depth by lightness, light by white surfaces with soft shadows, and uses
-  deeper accent/green/red for text. The hands-free bar and logo tile stay dark in both. The
-  theme is passed in the page URL so the first frame is right; title bar and tray menu follow.
-  A switch crossfades the whole page as one view transition (`switchTheme` in app.js; per-element
-  colour transitions went out of step and stuttered). The title bar is part of the page, so it
-  fades with it; the frame's dark-mode flag (border) flips halfway (`Bridge.themeShown`).
+- Home (Ctrl+1) includes a practice dialog, shortcut and statistics, plus searchable history
+  grouped by date. Dictionary (Ctrl+2), Settings (Ctrl+3), About (Ctrl+4) and Snippets
+  (Ctrl+5) are separate pages. Select text in a history row or right-click to fix a word.
+  Dictionary merges vocabulary terms and the write side of correction pairs. See
+  `putWord` in app.js. Removing words, snippets or history entries supports Ctrl+Z.
+  External links are opened by name via `Bridge.openLink` and `window.LINKS`.
+- The HTML sidebar and main pane share theme tokens in `ui/web/style.css`. Geist, Geist Mono,
+  Phosphor icons and both landscape images ship locally. Regenerate the prints with
+  `scripts/make_landscape.html`. The waveform logo is drawn by `style.logo_image` and
+  `LOGO` in app.js. Run `scripts/make_icon.py` to refresh Windows icons.
+- System follows Windows through Qt's `colorSchemeChanged`. The URL carries the resolved
+  theme for first paint. Both theme selectors send `Bridge.setTheme`. After rendering a
+  change, `applyTheme` calls `Bridge.themeShown` to match the native frame.
 - `ui/frame.py`: no Windows title bar. WM_NCCALCSIZE keeps the frame (shadow, corners, resize,
   snap) but gives the caption to the page; WM_NCHITTEST makes the page's top strip
   (`TITLE_H` 36 px, minus `BUTTONS_W` for its min/max/close buttons, `.titlebar` in style.css)
-  the caption. A native caption can't be kept in step with the page's crossfade: its colour
-  reached the screen 0-40 ms apart from the page's, varying with load. Maximised, the page stops
+  the caption. Maximised, the page stops
   2 px short of an auto-hidden taskbar's edge: a page covering the whole screen makes Qt treat
   the window as full screen and drop WS_CAPTION etc., which kills Windows' min/max/restore
   animations (and leaves it covering the taskbar on restore).

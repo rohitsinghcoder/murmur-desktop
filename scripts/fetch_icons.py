@@ -22,6 +22,8 @@ ICONS = {
     "export": "export", "plus": "plus", "close": "x", "caret": "caret-up-down", "arrow": "arrow-right",
     "file": "file-text", "words": "book-open-text", "edit": "pencil-simple", "filter": "funnel-simple",
     "update": "arrow-circle-down", "android": "android-logo",
+    "cloud": "cloud", "sparkle": "sparkle", "key": "key", "refresh": "arrows-clockwise",
+    "cpu": "cpu", "globe": "globe", "eye": "eye", "eyeOff": "eye-slash",
 }
 OUT = Path(__file__).resolve().parent.parent / "murmur" / "ui" / "web" / "icons.js"
 
