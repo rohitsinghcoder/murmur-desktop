@@ -6,5 +6,5 @@
 # platform_machine is the PC's (Python 3.12 asks WMI for the CPU), so x64 Python on an ARM64 PC
 # says ARM64 too, and a marker would hand it x64 PyQt6, which Smart App Control blocks (unsigned).
 -r requirements-base.txt
-PySide6-Essentials==6.11.2
-PySide6-Addons==6.11.2
+PySide6-Essentials==6.12.1
+PySide6-Addons==6.12.1
