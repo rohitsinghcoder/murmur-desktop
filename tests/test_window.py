@@ -17,9 +17,9 @@ def test_window():
 
 def smoke_test():
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-    from PySide6.QtCore import QObject, QEvent
-    from PySide6.QtTest import QTest
-    from PySide6.QtWidgets import QApplication
+    from qtpy.QtCore import QObject, QEvent
+    from qtpy.QtTest import QTest
+    from qtpy.QtWidgets import QApplication
 
     from murmur import history, mics, retry_cache, secrets, settings, startup
     from murmur.__main__ import App, MainWindow

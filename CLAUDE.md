@@ -53,7 +53,7 @@ with its Kotlin sources.
 - **Local models (offline-only mode & automatic fallback):**
   - **NVIDIA Parakeet TDT 0.6B v2 int8** (default for English): offline transducer via sherpa-onnx
     1.13.8 on CPU, 4 threads, feat_dim 128, model_type nemo_transducer, modified_beam_search
-    (hotwords need it). RTF ~0.10 on Ryzen 5 4600H.
+    (hotwords need it). RTF ~0.10 on Ryzen 5 4600H and ~0.05 native on Snapdragon X (~0.15 emulated).
   - **NVIDIA Nemotron 3.5 ASR Streaming 0.6B (1120 ms, int8)** (`offline_model="nemotron"` or
     `"auto"` for Hindi / Auto-detect): 40 languages incl. English & Hindi, streamed live while
     talking (`engine.NemotronStream`), ~802 MB peak RAM, RTF ~0.23. Fetched via
@@ -213,6 +213,19 @@ with its Kotlin sources.
   `IDLE_UNLOAD_MIN`; `listen()` preloads it, so it loads (~3.5 s) while you speak.
 
 ## Windows quirks
+- Qt comes through qtpy: PySide6 (LGPL) on x64, PyQt6 on Windows on ARM, whose PySide6 wheels
+  have no Qt WebEngine (up to 6.12; PySide6-WebEngine's win_arm64 wheel is empty). PyQt6 is GPL,
+  so the x64 installer stays PySide6; the ARM64 one (built with ARM64 Python) is PyQt6 and so GPL.
+  `murmur.spec` picks the binding by the build Python and pins `QT_API` to it, in the frozen app
+  too (a runtime hook), see docs/INSTALLER.md. `requirements.txt` is
+  x64 (PySide6), `requirements-arm64.txt` native ARM64 (PyQt6), both on `requirements-base.txt`;
+  setup.bat picks by the venv's `sysconfig.get_platform()`. Not markers: `platform_machine` is the
+  PC's, so x64 Python on ARM would get x64 PyQt6, which Smart App Control blocks (unsigned).
+  Import from `qtpy.*`, never a binding, and stick to API
+  both have: no `QPointF.toTuple()` (PySide-only); enums by qtpy's old short names work in
+  QtCore/QtGui/QtWidgets only (elsewhere scope them: `QSoundEffect.Status.Ready`). Overriding
+  `nativeEvent`, never return `super().nativeEvent(...)`: PyQt6's result is None, and handing that
+  back crashes inside the window procedure (access violation in QtCore.pyd); return `False, 0`.
 - Default hotkey is Right Ctrl because Wispr Flow owns Ctrl+Win.
 - Windows silently drops a low-level keyboard hook that once takes longer than
   LowLevelHooksTimeout (at most 1 s) to answer; Python can't answer while another thread holds
@@ -223,7 +236,7 @@ with its Kotlin sources.
 - Clipboard watchers lock the clipboard for a moment after a write that carries the
   "exclude from history" formats; `inserter._wait_readable` waits before sending Ctrl+V.
 - `setup.bat` puts its venv in `%USERPROFILE%\.murmur\venv` and history lives in `~/.murmur`:
-  PySide6 nests files 176 chars deep (MAX_PATH), and Microsoft Store Python redirects
+  the Qt wheels nest files 176 chars deep (MAX_PATH), and Microsoft Store Python redirects
   AppData writes into its sandbox. The repo's own `.venv` is for development.
 - Windows PowerShell 5.1 reads files as ANSI: don't round-trip source files through
   Get-Content/Set-Content (it garbles "…" and "₹").

@@ -5,6 +5,9 @@
 """
 import sys
 
+# QT_API, which tells qtpy to use the one Qt binding bundled, is set by murmur.spec's runtime hook,
+# before this runs.
+
 if __name__ == "__main__":
     if sys.argv[1:2] == ["--selftest"]:
         from murmur.selftest import main
