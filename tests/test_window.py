@@ -1,10 +1,25 @@
 """Exercise the actual WebChannel and page, without a microphone, tray, network or user files."""
 import copy
 import os
+import re
 import subprocess
 import sys
 import time
 from pathlib import Path
+
+
+def test_pyside6_webengine_pin_matches_qt_version():
+    """PySide6 6.12+ split QtWebEngine out of PySide6-Addons into PySide6-WebEngine."""
+    reqs = (Path(__file__).resolve().parents[1] / "requirements.txt").read_text("utf-8")
+    pins = dict(re.findall(r"^(PySide6-[A-Za-z0-9_-]+)==([^\s#]+)", reqs, re.M))
+    essentials = pins["PySide6-Essentials"]
+    assert pins.get("PySide6-Addons") == essentials
+    major_minor = tuple(int(p) for p in essentials.split(".")[:2])
+    if major_minor >= (6, 12):
+        webengine = pins.get("PySide6-WebEngine", "")
+        assert webengine.startswith(essentials + "."), (
+            f"PySide6-WebEngine ({webengine!r}) must match PySide6-Essentials ({essentials!r})"
+        )
 
 
 def test_window():
