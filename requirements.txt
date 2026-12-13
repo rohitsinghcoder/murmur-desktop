@@ -2,9 +2,12 @@
 # (sysconfig.get_platform() == "win-arm64") takes requirements-arm64.txt instead.
 #
 # Qt goes through qtpy: PySide6 (LGPL) here, PyQt6 on ARM64, where PySide6's wheels have no Qt
-# WebEngine. Two files, not environment markers: no marker knows the interpreter's architecture.
+# WebEngine (PySide6 6.12 split it into PySide6-WebEngine, whose win_arm64 wheel has no binaries).
+# Two files, not environment markers: no marker knows the interpreter's architecture.
 # platform_machine is the PC's (Python 3.12 asks WMI for the CPU), so x64 Python on an ARM64 PC
 # says ARM64 too, and a marker would hand it x64 PyQt6, which Smart App Control blocks (unsigned).
+# PySide6-Pdf isn't pinned: Murmur doesn't import QtPdf and murmur.spec trims qpdf.dll.
 -r requirements-base.txt
-PySide6-Essentials==6.11.2
-PySide6-Addons==6.11.2
+PySide6-Essentials==6.12.1
+PySide6-Addons==6.12.1
+PySide6-WebEngine==6.12.1.140
