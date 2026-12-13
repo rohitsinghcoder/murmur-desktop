@@ -38,10 +38,10 @@ MODELS: dict[str, ModelSpec] = {
         folder=engine.MODEL_NAME,
         label=engine.MODEL_LABEL,
         size_mb=460,
-        # Accept both the original 2025 archive hash (murmur.iss) and the Nov 2026 repacked hash.
+        # Put the current installer digest first. Also accept the original 2025 archive.
         sha256s=(
-            "157c157bc51155e03e37d2466522a3a737dd9c72bb25f36eb18912964161e1ad",
             "6fc4426b54aa549a0019b8a75b8dea59164e71790a37ac56a045ad57f915f714",
+            "157c157bc51155e03e37d2466522a3a737dd9c72bb25f36eb18912964161e1ad",
         ),
     ),
     "nemotron": ModelSpec(

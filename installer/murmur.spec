@@ -5,6 +5,7 @@
 # Chromium dev tools, debug resources, software OpenGL): about 645 MB untrimmed -> 376 MB.
 # Set MURMUR_NO_TRIM=1 to build without trimming, to rule it out when something is missing.
 import importlib.util
+from importlib.metadata import distributions
 import os
 import re
 import sysconfig
@@ -55,6 +56,13 @@ comtypes.client.GetModule("UIAutomationCore.dll")
 UNUSED_QT = ["QtOpenGL", "QtPositioning", "QtQml", "QtQuick", "QtQuickWidgets",
              "QtDataVisualization", "QtOpenGLWidgets"]
 
+notices = [(str(ROOT / "installer" / "licenses"), "licenses")]
+for package in distributions():
+    for entry in package.files or ():
+        if (entry.parts[0].endswith(".dist-info") and
+                entry.name.lower().startswith(("license", "copying", "notice"))):
+            notices.append((str(package.locate_file(entry)), str(Path("licenses") / entry.parent)))
+
 a = Analysis(
     [str(ROOT / "installer" / "launcher.py")],
     pathex=[str(ROOT)],
@@ -62,7 +70,7 @@ a = Analysis(
     # _internal): ui/web for the window, assets/ for sounds.py (start/stop.wav) and startup.py
     # (murmur.ico for the Startup shortcut Settings makes).
     datas=[(str(ROOT / "murmur" / "ui" / "web"), "murmur/ui/web"),
-           (str(ROOT / "assets"), "assets")],
+           (str(ROOT / "assets"), "assets")] + notices,
     hiddenimports=collect_submodules("comtypes.gen"),
     runtime_hooks=[str(qt_api_hook)],
     excludes=["tkinter", "pytest"] + OTHER_BINDINGS + ([f"{BINDING}.{m}" for m in UNUSED_QT] if TRIM else []),

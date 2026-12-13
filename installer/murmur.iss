@@ -23,7 +23,7 @@
 #define ModelName "sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8"
 #define ModelUrl "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/" + ModelName + ".tar.bz2"
 ; From the GitHub release asset's digest (gh api repos/k2-fsa/sherpa-onnx/releases/tags/asr-models).
-#define ModelSha256 "157c157bc51155e03e37d2466522a3a737dd9c72bb25f36eb18912964161e1ad"
+#define ModelSha256 "6fc4426b54aa549a0019b8a75b8dea59164e71790a37ac56a045ad57f915f714"
 ; Unpacked (the download itself is 482 MB).
 #define ModelBytes 661000000
 
@@ -86,12 +86,14 @@ Type: filesandordirs; Name: "{app}\_internal"
 [UninstallDelete]
 ; The Startup shortcut, also when Murmur's own setting made it rather than this installer.
 Type: files; Name: "{userstartup}\Murmur.lnk"
-; What Qt and comtypes leave behind: an (empty) cache folder, and comtypes' fallback folder.
-Type: filesandordirs; Name: "{localappdata}\Murmur"
+; The parent can contain data belonging to other Murmur tools. Only remove empty folders.
+Type: dirifempty; Name: "{localappdata}\Murmur\cache"
+Type: dirifempty; Name: "{localappdata}\Murmur"
 Type: filesandordirs; Name: "{%TEMP}\comtypes_cache\Murmur-*"
 
 [Files]
 Source: "{#SourceDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 ; The same AppUserModelID Murmur sets for itself, so Windows groups its windows and

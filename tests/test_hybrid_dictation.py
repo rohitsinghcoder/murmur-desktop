@@ -192,7 +192,9 @@ def test_hybrid_cloud_saves_retry_cache_when_no_local_model_installed(monkeypatc
     client = groq_client.GroqClient()
     monkeypatch.setattr(client, "warm_up", lambda key: None)
     monkeypatch.setattr(client, "transcribe_audio", lambda **kw: (_ for _ in ()).throw(OSError("getaddrinfo failed")))
-    monkeypatch.setattr(engine, "any_local_model_installed", lambda: False)
+    # The fallback checks each model separately, including on developer PCs with both installed.
+    monkeypatch.setattr(engine, "is_model_installed", lambda directory=None: False)
+    monkeypatch.setattr(engine, "is_nemotron_installed", lambda directory=None: False)
 
     cfg = {**settings.DEFAULTS, "engine_mode": "hybrid", "api_key": "gsk_test_key"}
     out, retried_signals, ended = [], [], threading.Event()

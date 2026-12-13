@@ -5,6 +5,18 @@ speak, let go, and clean, punctuated text is typed straight into whatever app yo
 
 Windows companion to [Murmur for Android](https://github.com/rohitsinghcoder/Murmur).
 
+**[Download for Windows x64](https://github.com/rohitsinghcoder/murmur-desktop/releases/tag/v0.4.0)** · [Watch the interface tour](https://github.com/rohitsinghcoder/murmur-desktop/releases/download/v0.4.0/Murmur-Desktop-Tour.mp4) · [Report a bug](https://github.com/rohitsinghcoder/murmur-desktop/issues/new/choose) · [Contribute](CONTRIBUTING.md)
+
+### Start with offline dictation
+
+1. On Windows 10 (1809+) or 11, download `MurmurSetup-0.4.0.exe` and `SHA256SUMS.txt` from the release. The installer is unsigned. Compare `Get-FileHash .\MurmurSetup-0.4.0.exe` in PowerShell with the published SHA-256 before running it. If you cannot verify the file, use the source instructions below.
+2. Setup installs for your Windows account and downloads the English Parakeet model (about 460 MiB). Allow about 2 GB of free space. Python comes with the installer.
+3. Choose **Offline** under **Settings → Engine & AI**. Open **Try dictation**, hold **Right Ctrl**, say “Can we meet on Thursday?” and release. Check the text before trying it in another app.
+
+![Murmur Desktop showing the offline engine, Right Ctrl shortcut and sample dictations](docs/murmur-home.png)
+
+The screenshot and interface tour use sample history. The tour shows practice mode, dictionary entries, snippets and engine settings.
+
 ## Speech engines
 
 Select a provider in **Settings → Engine & AI**. Store credentials there using Windows encryption.
@@ -46,7 +58,7 @@ to improve its products.
 - Searchable History grouped by day with app filter, engine source tags, and time-saved stats
 - Light and dark themes; English, Hindi, Hinglish and automatic language detection
 
-## What you need
+## Running from source
 
 - Windows 10 or 11, 64-bit
 - [Python](https://www.python.org/downloads/) 3.11 or newer (3.12 recommended)
@@ -54,7 +66,7 @@ to improve its products.
 - Any laptop or desktop CPU from the last several years. On a Ryzen 5 4600H, the text appears
   within about 0.2 s of letting go, even after 15 seconds of talking.
 
-## Install (5 minutes)
+### Install from source
 
 **1. Install Python** if you don't have it. Either download Python 3.12 from
 [python.org](https://www.python.org/downloads/) and tick **"Add python.exe to PATH"** in the
@@ -81,8 +93,7 @@ Murmur runs from where you put it.
 - adds **Murmur** to your Start menu, and asks whether to start it with Windows,
 - starts Murmur.
 
-If Windows shows *"Windows protected your PC"*, click **More info → Run anyway**. That appears
-for any downloaded script that isn't signed.
+Review the scripts before running them. If your device blocks installation, check your organization's software policy.
 
 **4. Use it.** When the Murmur icon in the system tray (bottom-right, maybe under the **^**
 arrow) turns from grey to the coloured logo, the speech model is ready. Click into any text box,
@@ -203,8 +214,10 @@ The benchmark excludes Windows insertion. About shows the actual release-to-deli
 
 ## Uninstall
 
-Quit Murmur from the tray icon, double-click `uninstall.bat` (removes the shortcuts), then
-delete the Murmur folder and `%USERPROFILE%\.murmur` (its Python environment and your history).
+Quit Murmur from the tray icon. For an installer build, use **Windows Settings → Apps → Murmur → Uninstall**.
+Choose whether to keep your history, settings and models when prompted.
+For a source installation, double-click `uninstall.bat` to remove the shortcuts. Only remove
+`%USERPROFILE%\.murmur` if you also want to erase your settings, models and dictation history.
 
 ## Project layout
 
