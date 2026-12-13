@@ -1,8 +1,9 @@
 # Murmur Desktop
 
-Hybrid AI + private on-device voice typing for Windows (Wispr Flow style): Groq Cloud
-(`whisper-large-v3` ↔ `whisper-large-v3-turbo` + `qwen/qwen3.8-27b` Smart AI cleanup + Voice-Edit)
-with automatic on-device fallback via NVIDIA Parakeet TDT 0.6B v2 or NVIDIA Nemotron 3.5 ASR 0.6B.
+Hybrid AI + private on-device voice typing for Windows (x64 & ARM64): Gemini (`gemini-transcribe-1`
+& streaming `gemini-transcribe-live-1`), Groq (`whisper-large-v3` ↔ `whisper-large-v3-turbo` +
+`qwen/qwen3.8-27b` / `openai/gpt-oss-20b` cleanup + Voice-Edit), and automatic on-device fallback
+or Private offline mode via NVIDIA Parakeet TDT 0.6B v2 or NVIDIA Nemotron 3.5 ASR 0.6B.
 Windows companion to the Android app at github.com/rohitsinghcoder/Murmur; keep behaviour in parity
 with its Kotlin sources.
 
@@ -31,20 +32,23 @@ with its Kotlin sources.
 - Run `scripts/bench_providers.py` locally. Only use `--cloud` for recordings intended for upload.
 
 ## Speech models & Hybrid Cloud
-- **Hybrid Cloud (default when a Groq API key is set):**
+- **Hybrid Cloud (`engine_mode="hybrid"`, `provider` in `gemini` / `live` / `groq` / `auto`; existing Groq configs keep `groq`):**
   - Instant 0 ms Ready (no local model loaded at startup; local model loads on demand for offline
     fallback or speed tests). TLS pre-warming on dictation start (`groq_client.py`).
-  - STT: `whisper-large-v3` ↔ `whisper-large-v3-turbo` with per-model 429 cooldown caching,
+  - **Gemini (`gemini.py`):** `gemini-transcribe-1` (REST, Smart formatting in request) and
+    `gemini-transcribe-live-1` (16 kHz PCM WebSocket streaming with fallback to standard Gemini).
+  - **Groq (`groq_client.py`):** `whisper-large-v3` ↔ `whisper-large-v3-turbo` with per-model 429 cooldown caching,
     live remaining quota tracking, RMS silence trimming & quiet-voice normalization, WAV (<= 8 s)
     or in-memory MP3 (> 8 s) via `soundfile` (`audio_encode.py`), progressive chunking (>18 s /
     >30 s), and Whisper hallucination guards.
-  - Smart AI cleanup: `qwen/qwen3.8-27b` (`reasoning_effort="none"`) ↔ `openai/gpt-oss-20b`
+  - Smart AI cleanup (Groq): `qwen/qwen3.8-27b` (`reasoning_effort="none"`) ↔ `openai/gpt-oss-20b`
     (`reasoning_effort="low"`, `include_reasoning=false`), styles `smart` / `polish` / `exact`,
     per-app tone adaptation (`auto_adapt_tone`), cursor context (120 chars before caret, never
     passwords), and Words/dictionary context.
   - In-place Voice-Edit: when text is highlighted in any non-password field (`spacing.CaretReader.start_context`),
     the pill glows violet (`pill.set_voice_edit(True)`), sends `<selected_text>` + spoken
-    `<instruction>` to `groq_client.apply_voice_edit`, and pastes directly over the selection.
+    `<instruction>` to compatible cloud modes (`gemini` or `groq_client.apply_voice_edit`), and
+    pastes directly over the selection (or offers Copy if the target window changed).
   - Automatic offline fallback on network/API failure + failed-recording recovery cache
     (`retry_cache.py`: `~/.murmur/last_failed-*.dpapi`, 1-click Retry on Home).
   - Encrypted API key storage (`secrets.py`): Windows DPAPI (`CryptProtectData`) in
@@ -89,9 +93,13 @@ with its Kotlin sources.
   no plain sentence changed. Above 1.5, sound-alikes ("cloud" -> "Claude") got through.
 
 ## Layout (`murmur/`)
+- `providers.py`: provider routing (`gemini`, `live`, `groq`, `auto`), segment merging and fallback.
+- `gemini.py`: Google Gemini Transcribe 1 (`gemini-transcribe-1`) and Live (`gemini-transcribe-live-1`) streaming client.
 - `groq_client.py`: Groq Cloud STT (`whisper-large-v3` ↔ `whisper-large-v3-turbo`), Smart AI
   cleanup (`qwen/qwen3.8-27b` ↔ `openai/gpt-oss-20b`), in-place Voice-Edit, 429 cooldowns, live
   quota tracking, TLS keep-alive pool, hallucination & assistant-reply guards.
+- `recording.py`: shared microphone loop and per-press release/cancellation state.
+- `indic.py`: Indian rupees/dates normalization and experimental local Hinglish romanization.
 - `secrets.py`: Windows DPAPI (`CryptProtectData`) encrypted Groq and Gemini keys in `~/.murmur/secrets.json`.
 - `audio_encode.py`: RMS silence trimming, quiet-voice normalization, WAV (<= 8 s) & in-memory MP3 (> 8 s).
 - `retry_cache.py`: saves failed recording WAV + metadata (`~/.murmur/last_failed.*`) for 1-click retry.

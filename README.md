@@ -1,7 +1,9 @@
 # Murmur Desktop
 
-Fast AI voice typing for Windows with automatic offline fallback. Hold **Right Ctrl**, speak, let
-go, and clean, punctuated text is typed straight into whatever app you're in.
+Fast AI voice typing for Windows (x64 & ARM64) with automatic offline fallback. Hold **Right Ctrl**,
+speak, let go, and clean, punctuated text is typed straight into whatever app you're in.
+
+Windows companion to [Murmur for Android](https://github.com/rohitsinghcoder/Murmur).
 
 ## Speech engines
 
@@ -182,8 +184,9 @@ The benchmark excludes Windows insertion. About shows the actual release-to-deli
 - **Another dictation app using Ctrl+Win** (like Wispr Flow) doesn't clash; Murmur only uses
   its own shortcut.
 - **Your antivirus might ask about it.** Murmur watches for its shortcut with a system-wide
-  keyboard hook, which some antivirus tools flag. It only reacts to the shortcut and Esc;
-  nothing you type is recorded, and nothing is sent over the network.
+  keyboard hook, which some antivirus tools flag. It only reacts to the shortcut and Esc, and
+  nothing you type is recorded. Audio is only sent over the network when a cloud provider (Gemini
+  or Groq) is active; in **Offline** or **Private mode**, nothing leaves your PC.
 - **Learning from your fixes** reads the text around a dictation for two minutes after pasting
   it, on your PC only, to spot a word you correct. Turn it off on the Dictionary page.
 
@@ -209,30 +212,38 @@ Everything is in `murmur/`:
 
 | File | What it does |
 |---|---|
-| `engine.py` | Loads the speech model once; turns audio into text with word timings |
-| `dictation.py` | Records from the mic; transcribes in the background at pauses and stitches long dictations together at word boundaries |
+| `providers.py` | Routes explicit provider choices (`gemini`, `live`, `groq`, `auto`), merges segments and handles fallback |
+| `gemini.py` | Google Gemini Transcribe 1 (`gemini-transcribe-1`) and streaming Live (`gemini-transcribe-live-1`) client |
+| `groq_client.py` | Groq Whisper v3/Turbo STT, Qwen/GPT-OSS cleanup, Voice-Edit, 429 cooldowns and quota tracking |
+| `engine.py` | Loads local NVIDIA Parakeet TDT 0.6B v2 or Nemotron 3.5 ASR 0.6B models via sherpa-onnx |
+| `recording.py`, `dictation.py` | Shared microphone loop, per-press release/cancellation, progressive chunking and ordered delivery |
+| `audio.py`, `audio_encode.py` | Audio framing/levels, silence trimming, normalization and WAV/MP3 encoding |
+| `model_download.py`, `retry_cache.py` | SHA-256 verified offline model downloads and DPAPI-encrypted failed-recording recovery |
+| `secrets.py` | Windows DPAPI-encrypted API key storage (`~/.murmur/secrets.json`) |
 | `hotkey.py` | Global hold-to-talk hotkey (any key or combo) via a low-level keyboard hook |
 | `inserter.py` | Pastes into the focused app and restores the clipboard |
-| `pill.py` | The floating bar: resting, recording, hands-free and processing states |
-| `pipeline.py` | Everything done to a transcript after the model, following the settings |
+| `pill.py` | The floating bar: resting, recording, Voice-Edit, hands-free and processing states |
+| `pipeline.py`, `indic.py` | Post-transcription pipeline, Indian rupees/dates and experimental Hinglish romanization |
 | `vocabulary.py`, `fixes.py`, `learn.py`, `spell.py` | Words listened for while decoding; learning the words you correct |
-| `repeats.py`, `casing.py` | Stutters; capitals (a sentence carried on, a lowercase "i") |
-| `spacing.py` | A space between dictations, from what's before the caret |
-| `ui/` | The window: an HTML interface (`ui/web`) in a Qt WebEngine view (`window.py`), plus the logo (`style.py`) |
+| `repeats.py`, `casing.py`, `spacing.py` | Stutters, sentence casing and caret-aware spacing |
 | `cleanup.py`, `numbers.py` | Filler-word removal and number formatting (ports of the Android app's) |
 | `replace.py`, `commands.py` | Dictionary and snippets; "new line" and "new paragraph" |
-| `history.py`, `settings.py` | Dictation history and settings, in `~/.murmur` |
+| `history.py`, `settings.py`, `logfile.py` | Dictation history, crash-safe settings and rotating log in `~/.murmur` |
 | `mics.py`, `sounds.py`, `startup.py` | Microphone list and level meter; start and stop sounds; the Startup-folder shortcut |
-| `__main__.py` | Tray app that wires it all together |
+| `ui/` | The window: an HTML interface (`ui/web`) in a Qt WebEngine view (`window.py`), custom frame (`frame.py`) and logo (`style.py`) |
+| `console.py`, `selftest.py`, `__main__.py` | Terminal tester, off-screen self-test harness and tray app entry point |
 
-`setup.bat`, `uninstall.bat` and `scripts/` handle installing, the model download and the
-shortcuts. `scripts/make_icon.py`, `scripts/fetch_icons.py` and `scripts/make_sounds.py`
-regenerate the app icon, the interface icons and the start and stop sounds.
+`setup.bat`, `uninstall.bat` and `scripts/` handle installing, model downloads, shortcuts,
+provider benchmarking (`scripts/bench_providers.py`) and Windows x64/ARM64 installer builds
+(`scripts/build_installer.py`, see [docs/INSTALLER.md](docs/INSTALLER.md)). `scripts/make_icon.py`,
+`scripts/fetch_icons.py` and `scripts/make_sounds.py` regenerate the app icon, the interface icons
+and the start and stop sounds.
 
 ## Credits
 
-- Speech model: [NVIDIA Parakeet TDT 0.6B v2](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v2)
-  (CC-BY-4.0), run with [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) (Apache-2.0)
+- Offline speech models: [NVIDIA Parakeet TDT 0.6B v2](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v2)
+  and [NVIDIA Nemotron 3.5 ASR Streaming 0.6B](https://huggingface.co/nvidia/nemotron-3.5-asr-streaming-0.6b),
+  run with [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) (Apache-2.0)
 - Typeface: [Geist and Geist Mono](https://github.com/vercel/geist-font) (SIL Open Font License,
   see `murmur/ui/web/fonts/OFL.txt`)
 - Icons: [Phosphor Icons](https://phosphoricons.com) (MIT)
