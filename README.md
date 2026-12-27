@@ -7,6 +7,24 @@ Windows companion to [Murmur for Android](https://github.com/rohitsinghcoder/Mur
 
 **[Download for Windows x64](https://github.com/rohitsinghcoder/murmur-desktop/releases/tag/v0.4.0)** · [Watch the interface tour](https://github.com/rohitsinghcoder/murmur-desktop/releases/download/v0.4.0/Murmur-Desktop-Tour.mp4) · [Report a bug](https://github.com/rohitsinghcoder/murmur-desktop/issues/new/choose) · [Contribute](CONTRIBUTING.md)
 
+<p align="center">
+  <img src="docs/screens/cover.webp" width="820" alt="Hands-free dictation on Windows">
+</p>
+
+The floating bar shows the input level, elapsed time, cancel button and stop button. These previews use sample audio levels and dictation history.
+
+<details>
+<summary>View 5 screenshots</summary>
+
+<p align="center">
+  <a href="docs/screens/win-home.webp"><img src="docs/screens/win-home.webp" width="48%" alt="Light theme with sample history"></a>
+  <a href="docs/screens/win-engine.webp"><img src="docs/screens/win-engine.webp" width="48%" alt="On-device recognition"></a>
+  <a href="docs/screens/win-dictionary.webp"><img src="docs/screens/win-dictionary.webp" width="48%" alt="Custom dictionary"></a>
+  <a href="docs/screens/win-snippets.webp"><img src="docs/screens/win-snippets.webp" width="48%" alt="Voice shortcuts"></a>
+  <a href="docs/screens/win-settings.webp"><img src="docs/screens/win-settings.webp" width="48%" alt="Push-to-talk and hands-free settings"></a>
+</p>
+</details>
+
 ### Start with offline dictation
 
 1. On Windows 10 (1809+) or 11, download `MurmurSetup-0.4.0.exe` and `SHA256SUMS.txt` from the release. The installer is unsigned. Compare `Get-FileHash .\MurmurSetup-0.4.0.exe` in PowerShell with the published SHA-256 before running it. If you cannot verify the file, use the source instructions below.
