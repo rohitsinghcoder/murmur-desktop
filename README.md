@@ -8,32 +8,53 @@ Windows companion to [Murmur for Android](https://github.com/rohitsinghcoder/Mur
 **[Download for Windows x64](https://github.com/rohitsinghcoder/murmur-desktop/releases/tag/v0.4.0)** · [Watch the interface tour](https://github.com/rohitsinghcoder/murmur-desktop/releases/download/v0.4.0/Murmur-Desktop-Tour.mp4) · [Report a bug](https://github.com/rohitsinghcoder/murmur-desktop/issues/new/choose) · [Contribute](CONTRIBUTING.md)
 
 <p align="center">
-  <img src="docs/screens/cover.webp" width="820" alt="Hands-free dictation on Windows">
+  <a href="docs/screens/cover.webp">
+    <img src="docs/screens/cover.webp" width="720" alt="Murmur Desktop on Windows showing the dark home screen and floating voice-level dictation bar">
+  </a>
 </p>
 
-The floating bar shows the input level, elapsed time, cancel button and stop button. These previews use sample audio levels and dictation history.
+The floating bar shows the input level, elapsed time, cancel button and stop button. These previews and the [interface tour](https://github.com/rohitsinghcoder/murmur-desktop/releases/download/v0.4.0/Murmur-Desktop-Tour.mp4) use sample audio levels and dictation history. The tour walks through practice mode, dictionary entries, snippets and engine settings.
 
-<details>
-<summary>View 5 screenshots</summary>
+<table>
+  <tr>
+    <td align="center" valign="top" width="50%">
+      <a href="docs/screens/win-home.webp"><img src="docs/screens/win-home.webp" width="360" alt="Murmur Desktop light theme home screen with sample dictation history, speaking stats, search, and app filter"></a><br>
+      <sub><strong>Home (light)</strong> — Sample history, speaking stats, search, and app filter</sub>
+    </td>
+    <td align="center" valign="top" width="50%">
+      <a href="docs/murmur-home.png"><img src="docs/murmur-home.png" width="360" alt="Murmur Desktop dark theme home screen running Parakeet v2 offline with Right Ctrl shortcut and sample history"></a><br>
+      <sub><strong>Home (dark, offline)</strong> — Local Parakeet v2 engine, Right Ctrl shortcut, and sample history</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" valign="top" width="50%">
+      <a href="docs/screens/win-engine.webp"><img src="docs/screens/win-engine.webp" width="360" alt="Murmur Desktop Engine and AI settings showing Private mode, Offline only toggle, text style, language, and local models"></a><br>
+      <sub><strong>Engine &amp; AI</strong> — Private mode, offline-only toggle, language, and local models</sub>
+    </td>
+    <td align="center" valign="top" width="50%">
+      <a href="docs/screens/win-settings.webp"><img src="docs/screens/win-settings.webp" width="360" alt="Murmur Desktop General settings showing Right Ctrl push-to-talk shortcut, hands-free floating bar preview, and microphone selector"></a><br>
+      <sub><strong>General settings</strong> — Push-to-talk shortcut, hands-free bar, and microphone</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" valign="top" width="50%">
+      <a href="docs/screens/win-dictionary.webp"><img src="docs/screens/win-dictionary.webp" width="360" alt="Murmur Desktop Custom dictionary listing preferred spellings, heard-as corrections, and learned words"></a><br>
+      <sub><strong>Custom dictionary</strong> — Preferred spellings, “heard as” fixes, and auto-learned terms</sub>
+    </td>
+    <td align="center" valign="top" width="50%">
+      <a href="docs/screens/win-snippets.webp"><img src="docs/screens/win-snippets.webp" width="360" alt="Murmur Desktop Snippets screen mapping spoken triggers to reusable text expansions"></a><br>
+      <sub><strong>Voice shortcuts</strong> — Spoken snippet triggers that expand into reusable text</sub>
+    </td>
+  </tr>
+</table>
 
-<p align="center">
-  <a href="docs/screens/win-home.webp"><img src="docs/screens/win-home.webp" width="48%" alt="Light theme with sample history"></a>
-  <a href="docs/screens/win-engine.webp"><img src="docs/screens/win-engine.webp" width="48%" alt="On-device recognition"></a>
-  <a href="docs/screens/win-dictionary.webp"><img src="docs/screens/win-dictionary.webp" width="48%" alt="Custom dictionary"></a>
-  <a href="docs/screens/win-snippets.webp"><img src="docs/screens/win-snippets.webp" width="48%" alt="Voice shortcuts"></a>
-  <a href="docs/screens/win-settings.webp"><img src="docs/screens/win-settings.webp" width="48%" alt="Push-to-talk and hands-free settings"></a>
-</p>
-</details>
+[View Murmur Desktop in the portfolio ↗](https://rohit-singh-dev.vercel.app/#project/murmur-desktop)
 
 ### Start with offline dictation
 
 1. On Windows 10 (1809+) or 11, download `MurmurSetup-0.4.0.exe` and `SHA256SUMS.txt` from the release. The installer is unsigned. Compare `Get-FileHash .\MurmurSetup-0.4.0.exe` in PowerShell with the published SHA-256 before running it. If you cannot verify the file, use the source instructions below.
 2. Setup installs for your Windows account and downloads the English Parakeet model (about 460 MiB). Allow about 2 GB of free space. Python comes with the installer.
 3. Choose **Offline** under **Settings → Engine & AI**. Open **Try dictation**, hold **Right Ctrl**, say “Can we meet on Thursday?” and release. Check the text before trying it in another app.
-
-![Murmur Desktop showing the offline engine, Right Ctrl shortcut and sample dictations](docs/murmur-home.png)
-
-The screenshot and interface tour use sample history. The tour shows practice mode, dictionary entries, snippets and engine settings.
 
 ## Speech engines
 
