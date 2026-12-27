@@ -2,17 +2,31 @@
 import math
 import queue
 import time
+from collections import deque
 from dataclasses import dataclass, field
 
 import numpy as np
 
-from .audio import SR, db
+from .audio import BLOCK, SR, db, meter_level
 from .groq_client import CancelHandle
+
+# Muted or blocked microphones can deliver exact zeros or a little dither.
+SILENT_DB = -80.0
+
+
+def stop_tail(quiet_samples, full):
+    """Like Android's quick stop, count a clear pause toward the final syllable's padding."""
+    if quiet_samples >= 0.35 * SR:
+        return 0.0
+    if quiet_samples >= 0.15 * SR:
+        return min(full, 0.05)
+    return full
 
 
 @dataclass
 class Recording:
     hands_free: bool = False
+    provider: str = "offline"
     cancel: CancelHandle = field(default_factory=CancelHandle)
     released: float = 0.0
     samples: int = 0
@@ -24,19 +38,37 @@ class Recording:
         if not self.released:
             self.released = time.perf_counter()
 
-    def capture(self, mic, sink, *, tail, stall, idle, maximum):
+    def capture(self, mic, start_sink, *, tail, stall, idle, maximum):
         chunks = mic._open_mic()
         heard = time.monotonic()
-        reopened = stopping = False
+        reopened = False
+        remaining_tail = None
+        sink = None
+        # Keep the onset, but don't load a model or start streaming a muted mic.
+        lead = deque(maxlen=round(0.2 * SR / BLOCK))
+        pause = 0
 
         def feed(block):
+            nonlocal sink, pause
             if not len(block):
                 return
             volume = db(block)
+            mic.on_level(meter_level(volume))
             self.samples += len(block)
             self.peak = max(volume, self.peak)
             self.quiet = self.quiet + len(block) if volume < -45 else 0
-            sink.add(block)
+            # More conservative than the hands-free threshold: a soft last word
+            # or an uncertain start still gets the full tail.
+            pause = pause + len(block) if volume < -51 and self.peak >= -45 else 0
+            if sink is None:
+                if volume < SILENT_DB:
+                    lead.append((block, volume))
+                    return
+                sink = start_sink()
+                for frame, loudness in lead:
+                    sink.add(frame, loudness)
+                lead.clear()
+            sink.add(block, volume)
 
         try:
             while not self.cancel.cancelled:
@@ -64,11 +96,13 @@ class Recording:
                     self.finish()
                     mic.on_auto_stop()
                 if self.released:
-                    if not stopping:
-                        stopping = True
+                    if remaining_tail is None:
+                        remaining_tail = stop_tail(pause, tail)
                         if hasattr(sink, "stopping"):
                             sink.stopping()
-                    if time.perf_counter() >= self.released + tail:
+                    elif not pause:
+                        remaining_tail = tail  # speech resumed in the tail
+                    if time.perf_counter() >= self.released + remaining_tail:
                         break
         finally:
             mic._release_mic()
@@ -92,7 +126,7 @@ class OnlineSession:
             self.stream = self.factory()
         self.stream.accept(frame)
 
-    def add(self, frame):
+    def add(self, frame, volume=None):
         self.frames.append(frame)
         if len(self.frames) >= 4:
             self._flush()

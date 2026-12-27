@@ -123,9 +123,18 @@ def _write_store(data: dict):
     tmp.replace(FILE)
 
 
+def get_api_keys() -> tuple[str, str]:
+    """One store read per operation. Never cache decrypted keys between requests."""
+    data = _read_store()
+    return _groq_key(data), _gemini_key(data)
+
+
 def get_groq_api_key() -> str:
     """Returns the decrypted Groq API key, or falls back to GROQ_API_KEY in the environment."""
-    data = _read_store()
+    return _groq_key(_read_store())
+
+
+def _groq_key(data: dict) -> str:
     enc = data.get("groq_api_key_enc")
     if isinstance(enc, str) and enc:
         val = unprotect(enc)
@@ -166,8 +175,13 @@ def mask_api_key(key: str) -> str:
         return "••••"
     return f"{k[:6]}••••{k[-4:]}"
 
+
 def get_gemini_api_key() -> str:
-    encoded = _read_store().get("gemini_api_key_enc")
+    return _gemini_key(_read_store())
+
+
+def _gemini_key(data: dict) -> str:
+    encoded = data.get("gemini_api_key_enc")
     if encoded:
         return (unprotect(encoded) or "").strip()
     return os.environ.get("GEMINI_API_KEY", "").strip()

@@ -159,7 +159,7 @@ def test_hybrid_cloud_automatic_offline_fallback_when_cloud_fails(monkeypatch):
     monkeypatch.setattr(engine, "any_local_model_installed", lambda: True)
     monkeypatch.setattr(engine, "is_model_installed", lambda d=engine.MODEL_DIR: True)
     monkeypatch.setattr(engine, "is_nemotron_installed", lambda d=None: False)
-    monkeypatch.setattr(engine, "load", lambda: "fake-parakeet")
+    monkeypatch.setattr(engine, "load", lambda num_threads: "fake-parakeet")
     monkeypatch.setattr(engine, "transcribe", lambda rec, audio, vocab=None: "Fallback heard twenty five dollars.")
 
     cfg = {**settings.DEFAULTS, "engine_mode": "hybrid", "api_key": "gsk_test_key"}
@@ -254,7 +254,8 @@ def test_nemotron_streaming_session_end_to_end(monkeypatch):
     fake_rec = FakeOnlineRec()
     monkeypatch.setattr(engine, "is_nemotron_installed", lambda d=None: True)
     monkeypatch.setattr(engine, "is_model_installed", lambda d=engine.MODEL_DIR: True)
-    monkeypatch.setattr(engine, "load_nemotron", lambda: fake_rec)
+    threads = []
+    monkeypatch.setattr(engine, "load_nemotron", lambda num_threads: threads.append(num_threads) or fake_rec)
 
     cfg = {**settings.DEFAULTS, "engine_mode": "offline", "offline_model": "auto", "language": "hi"}
     out, ended = [], threading.Event()
@@ -262,6 +263,7 @@ def test_nemotron_streaming_session_end_to_end(monkeypatch):
         None,
         on_done=lambda *a: (out.append(a), ended.set()),
         get_config=lambda: cfg,
+        reduce_cpu=True,
     )
     tag = DictationTag(app="notepad.exe")
     assert d.listen(tag=tag)
@@ -274,6 +276,7 @@ def test_nemotron_streaming_session_end_to_end(monkeypatch):
     text, _, _, delivered_tag = out[0]
     assert text == "नमस्ते दुनिया"
     assert fake_rec.last_stream.opts.get("language") == "hi"
+    assert threads == [2]
     assert delivered_tag.source_label == "Offline · Nemotron 3.5"
 
 

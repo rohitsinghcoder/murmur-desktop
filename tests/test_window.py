@@ -70,8 +70,7 @@ def smoke_test():
         dict(time=now - 4000, text="Another entry", app="code.exe", audioMs=1400),
     ]
     startup.enabled = lambda: False
-    secrets.get_groq_api_key = lambda: ""
-    secrets.get_gemini_api_key = lambda: "test"
+    secrets.get_api_keys = lambda: ("", "test")
     retry_cache.pending_audio_ms = lambda: None
     mics.inputs = lambda: []
     mics.default_name = lambda: None
@@ -99,6 +98,18 @@ def smoke_test():
             QTest.qWait(30)
 
     wait_for("document.querySelectorAll('.entry').length === 2")
+    updates = []
+    win.bridge.stateChanged.connect(lambda: updates.append("state"))
+    win.bridge.historyChanged.connect(lambda: updates.append("history"))
+    for hide in (win.hide, win.showMinimized):
+        hide()
+        updates.clear()
+        for _ in range(3):
+            app.status_changed.emit()
+            app.history_changed.emit()
+        assert not updates and not win.bridge._history_timer.isActive()
+        win.bring_to_front()
+        assert updates == ["state", "history"]
     run("$('.themes [data-value=dark]').click()")
     wait_for("document.documentElement.dataset.theme === 'dark'")
     assert app.theme == "dark"
@@ -133,6 +144,10 @@ def smoke_test():
     for category in ("engine", "text", "general", "appearance"):
         run(f"$('.categories [data-value={category}]').click()")
         assert run("$('main').scrollWidth === $('main').clientWidth"), category
+        if category == "general":
+            run("const cpu = $('[data-option=reduce_cpu]'); cpu.focus(); cpu.click()")
+            wait_for("state.options.reduce_cpu && document.activeElement.getAttribute('aria-checked') === 'true'")
+            assert app.settings["reduce_cpu"]
     run("$('[data-nav=about]').click()")
     assert run("$('.page.active').dataset.page === 'about'")
     assert app.settings["vocabulary"] == ["Murmur"]

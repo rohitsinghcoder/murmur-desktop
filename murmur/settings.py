@@ -35,6 +35,7 @@ DEFAULTS = {
     "show_bar": True,  # the resting bar at the bottom of the screen
     "sounds": False,  # a soft sound when dictation starts and stops
     "save_memory": False,  # unload the speech model after IDLE_UNLOAD_MIN without dictating
+    "reduce_cpu": False,  # use fewer inference threads on the next local model load
     "keep_history": "forever",  # forever, year, month or off (history.KEEP)
     "vocabulary": [],  # names and words to listen for (murmur/vocabulary.py)
     "dictionary": [],  # [heard, write] pairs (murmur/replace.py)
@@ -89,6 +90,7 @@ OPTIONS = {
     "show_bar": lambda v: isinstance(v, bool),
     "sounds": lambda v: isinstance(v, bool),
     "save_memory": lambda v: isinstance(v, bool),
+    "reduce_cpu": lambda v: isinstance(v, bool),
     "keep_history": lambda v: isinstance(v, str) and v in history.KEEP,
     "vocabulary": _terms,
     "learn_fixes": lambda v: isinstance(v, bool),

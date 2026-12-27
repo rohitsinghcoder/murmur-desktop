@@ -203,6 +203,9 @@ System follows your Windows appearance.
 - **Snippets (Ctrl+5)** expands spoken phrases into text, including multiple lines.
   Triggers with two or more words work mid-sentence. Say single-word triggers on their own.
 - **Settings (Ctrl+3)** groups the shortcut, microphone and startup options under **General**.
+  Turn on **Reduce offline CPU use** to run each local recognition pass with two threads
+  instead of four. Results can take longer. The change applies on the next model load.
+  To apply it right away, quit Murmur from the tray and reopen it.
   Choose cloud or local transcription, language and cleanup in **Engine & AI**. Manage
   fillers, digits and commands in **Formatting**. **Appearance & history** controls the theme,
   floating bar, history retention, export and deletion.

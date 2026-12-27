@@ -54,8 +54,10 @@ def trim_and_normalize(samples: np.ndarray, sample_rate: int = SR) -> PreparedAu
     # Vectorized RMS across full frames, plus any trailing partial frame.
     full = (arr.size // frame_size) * frame_size
     if full > 0:
-        blocks = arr[:full].reshape(-1, frame_size).astype(np.float64)
-        rms_vals = np.sqrt(np.mean(blocks * blocks, axis=1))
+        # Accumulate in double precision without two clip-sized float64 buffers.
+        blocks = arr[:full].reshape(-1, frame_size)
+        energy = np.einsum("ij,ij->i", blocks, blocks, dtype=np.float64)
+        rms_vals = np.sqrt(energy / frame_size)
     else:
         rms_vals = np.zeros(0, dtype=np.float64)
 
@@ -83,10 +85,11 @@ def trim_and_normalize(samples: np.ndarray, sample_rate: int = SR) -> PreparedAu
     sliced = arr[start:end].copy()
 
     # Gently boost quiet/distant recordings without amplifying pure background hiss.
-    peak = float(np.max(np.abs(sliced))) if sliced.size else 0.0
+    peak = max(float(sliced.max()), -float(sliced.min()))
     if 0.015 <= peak <= 0.30:
         gain = min(0.72 / peak, 4.5)
-        np.clip(sliced * gain, -1.0, 1.0, out=sliced)
+        sliced *= gain
+        np.clip(sliced, -1.0, 1.0, out=sliced)
 
     return PreparedAudio(sliced, max_rms)
 

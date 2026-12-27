@@ -33,6 +33,35 @@ def test_add_and_delete(store):
     assert [e["text"] for e in history.load()] == ["Hello there."]
 
 
+def test_append_reuses_snapshot_but_external_updates_force_a_reload(store, monkeypatch):
+    history.add("First", 1000, "test")
+    previous = history.load()
+    reads = []
+    original = type(history.FILE).read_text
+
+    def read(path, *args, **kwargs):
+        reads.append(path)
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(type(history.FILE), "read_text", read)
+    history.add("Second", 1200, "test", source="Offline")
+    assert history.load()[0]["source"] == "Offline"
+    assert len(previous) == 1 and not reads
+    write([entry("External replacement")])
+    history.add("Third", 1000, "test")
+    assert [e["text"] for e in history.load()] == ["Third", "External replacement"]
+    assert reads == [history.FILE]
+
+
+def test_cached_append_survives_truncated_line_and_pruning(store):
+    history.FILE.write_bytes(json.dumps(entry("Old", days_ago=40)).encode() + b'\n{"bad":')
+    assert history.load()[0]["text"] == "Old"
+    history.keep = "month"
+    history.add("New", 1000, "test")
+    assert [e["text"] for e in history.load()] == ["New"]
+    assert json.loads(history.FILE.read_text())["text"] == "New"
+
+
 def test_entries_saved_in_the_same_millisecond_get_their_own_ids(store, monkeypatch):
     monkeypatch.setattr(history.time, "time", lambda: 1_700_000_000.0)
     history.add("One.", 1000, "notepad.exe")

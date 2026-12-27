@@ -207,9 +207,8 @@ class Pill(QWidget):
             self.state = "handsfree"
             self._retarget()
 
-    def set_level(self, levels: list[float]):
-        if levels:
-            self.level = levels[-1]
+    def set_level(self, level: float):
+        self.level = level
 
     def processing(self):
         if self.state in ("record", "handsfree"):
@@ -326,10 +325,13 @@ class Pill(QWidget):
 
         self._update_mask()
         self.update()
-        idle = self.state == "rest" and not self.hover and not self.loading
-        if idle and self.w.settled and self.h.settled:
+        # Hints and messages are static once the spring settles. Hover events and
+        # the separate message timeout will wake the pill when necessary.
+        static = self.state == "message" or (self.state == "rest" and not self.loading)
+        if static and self.w.settled and self.h.settled:
             self.timer.stop()
-            if not self.idle_shown:
+            if self.state == "rest" and not self.idle_shown:
+                self.hover = False
                 self.hide()
 
     # Input.

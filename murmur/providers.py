@@ -128,17 +128,24 @@ def finalize(parts, cfg, client, cancel, app=None, before=None, selection=None):
 
 @dataclass
 class Segment:
-    audio: np.ndarray
+    _audio: np.ndarray | list[np.ndarray]
     future: Future
     result: Result | None = None
+
+    @property
+    def audio(self) -> np.ndarray:
+        # Live already sent these blocks. Only join them if recovery needs a clip.
+        if isinstance(self._audio, list):
+            self._audio = np.concatenate(self._audio)
+        return self._audio
 
 
 class CloudSession:
     """Keep every range until delivery. A single failed request never discards good neighbours."""
-    def __init__(self, cfg, client, pool, cancel, local):
+    def __init__(self, cfg, client, pool, cancel, local, *, provider=None):
         self.cfg, self.client, self.pool, self.cancel = cfg, client, pool, cancel
         self.local = local
-        self.provider = route(cfg)
+        self.provider = provider or route(cfg)
         self.frames = []
         self.samples = self.quiet = 0
         self.segments = []
@@ -160,11 +167,13 @@ class CloudSession:
         finally:
             self.context = None
 
-    def add(self, frame):
+    def add(self, frame, volume=None):
         self.read_context()
         self.frames.append(frame)
         self.samples += len(frame)
-        self.quiet = self.quiet + len(frame) if db(frame) < -42 else 0
+        if volume is None:
+            volume = db(frame)
+        self.quiet = self.quiet + len(frame) if volume < -42 else 0
         # Wait briefly for selection detection before opening the socket.
         if self.context is not None and self.samples >= SR // 2:
             self.context = None  # A slow application must not buffer minutes of microphone data before streaming.
@@ -187,11 +196,12 @@ class CloudSession:
     def flush(self):
         if not self.frames:
             return
-        audio = np.concatenate(self.frames)
         if self.live is not None:
             self.live.put(None)
             future = self.future
+            audio = self.frames
         else:
+            audio = np.concatenate(self.frames)
             hint = None
             if self.segments and self.provider == "groq":
                 previous = self.segments[-1].future

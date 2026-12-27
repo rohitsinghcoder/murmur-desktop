@@ -17,7 +17,6 @@ import threading
 import time
 import traceback
 
-import numpy as np
 from qtpy.QtCore import QObject, QTimer, Signal
 from qtpy.QtGui import QAction, QFont
 from qtpy.QtNetwork import QLocalServer, QLocalSocket
@@ -52,7 +51,7 @@ class App(QObject):
     finish = Signal()
     cancel = Signal()
     lock = Signal()
-    levels = Signal(list)
+    level = Signal(float)
     done = Signal(str, int, int, object)  # text, audio ms, ms until ready, the app it was said in
     error = Signal(str)
     silent = Signal()
@@ -153,7 +152,7 @@ class App(QObject):
         self.finish.connect(self.on_finish)
         self.cancel.connect(self.on_cancel)
         self.lock.connect(self.on_lock)
-        self.levels.connect(self.pill.set_level)
+        self.level.connect(self.pill.set_level)
         self.done.connect(self.on_done)
         self.error.connect(self.on_error)
         self.silent.connect(self.on_silent)
@@ -174,17 +173,15 @@ class App(QObject):
 
     # Loading & engine mode.
 
-    def use_cloud(self) -> bool:
-        return providers.route(self._dictation_config()) != "offline"
-
     def _dictation_config(self) -> dict:
         if self.settings.get("private_mode") or self.settings["engine_mode"] == "offline":
             return dict(self.settings)
-        return {**self.settings, "api_key": secrets.get_groq_api_key(), "gemini_key": secrets.get_gemini_api_key()}
+        groq, google = secrets.get_api_keys()
+        return {**self.settings, "api_key": groq, "gemini_key": google}
 
     def _make_dictation(self, rec, kind: str | None) -> dictation.Dictation:
         d = dictation.Dictation(
-            rec, on_levels=self.levels.emit, on_done=self.done.emit, on_error=self.error.emit,
+            rec, on_level=self.level.emit, on_done=self.done.emit, on_error=self.error.emit,
             on_silent=self.silent.emit, on_auto_stop=self.auto_stopped.emit,
             tidy=lambda text: pipeline.process(text, self.settings, language=self.settings.get("language", "en")),
             mic=self.settings["microphone"],
@@ -192,13 +189,13 @@ class App(QObject):
             get_config=self._dictation_config,
             on_voice_edit=self.voice_edit_changed.emit,
             on_retry_changed=self.status_changed.emit,
+            reduce_cpu=self.settings["reduce_cpu"],
         )
         d._rec_kind = kind
         return d
 
-    def active_model_label(self) -> str:
-        if self.use_cloud():
-            provider = providers.route(self._dictation_config())
+    def active_model_label(self, provider: str, offline_label: str) -> str:
+        if provider != "offline":
             if provider in ("live", "gemini"):
                 name = "Gemini Live 1" if provider == "live" else "Gemini Transcribe 1"
                 return name + (" · Smart" if providers.use_smart(self.settings) else " · Verbatim")
@@ -207,36 +204,25 @@ class App(QObject):
             if style_name == "exact":
                 return f"Groq {stt} (Exact)"
             return f"Groq {stt} + {style_name.title()} AI (Qwen 3.8 27B)"
-        kind = engine.resolve_offline_model(self.settings.get("offline_model", "auto"),
-                                            self.settings.get("language", "en"))
-        return engine.label_for(kind)
-
-    def offline_model_label(self) -> str:
-        kind = engine.resolve_offline_model(self.settings.get("offline_model", "auto"),
-                                            self.settings.get("language", "en"))
-        return engine.label_for(kind)
+        return offline_label
 
     def load(self):
         t0 = time.perf_counter()
-        if self.use_cloud():
+        cfg = self._dictation_config()
+        provider = providers.route(cfg)
+        if provider != "offline":
             # Instant 0 ms Ready in Hybrid Cloud mode; pre-warm TLS in parallel.
             self.dictation = self._make_dictation(None, None)
-            if providers.route(self._dictation_config()) == "groq":
+            if provider == "groq":
                 threading.Thread(target=groq_client.default_client.warm_up,
-                                 args=(secrets.get_groq_api_key(),), daemon=True).start()
+                                 args=(cfg["api_key"],), daemon=True).start()
             log.info("Ready instantly in Hybrid Cloud mode")
             self.loaded.emit(0.0)
             return
         try:
             kind = engine.resolve_offline_model(self.settings.get("offline_model", "auto"),
                                                 self.settings.get("language", "en"))
-            if kind == "nemotron":
-                rec = engine.load_nemotron()
-                engine.transcribe_nemotron(rec, np.zeros(engine.SAMPLE_RATE, dtype=np.float32), "en")
-            else:
-                rec = engine.load()
-                # Warm-up, so the first real dictation isn't slower.
-                engine.transcribe(rec, np.zeros(engine.SAMPLE_RATE, dtype=np.float32))
+            rec = engine.load_warmed(kind, self.settings["reduce_cpu"])
             log.info("Speech model (%s) loaded in %.1f s", kind, time.perf_counter() - t0)
             self.dictation = self._make_dictation(rec, kind)
         except Exception as e:
@@ -247,12 +233,14 @@ class App(QObject):
 
     def sync_engine(self):
         """Reconciles loaded engine state when Mode, API Key, Language, or Offline Model changes."""
-        if self.use_cloud():
+        cfg = self._dictation_config()
+        provider = providers.route(cfg)
+        if provider != "offline":
             if self.dictation is None:
                 self.dictation = self._make_dictation(None, None)
-            if providers.route(self._dictation_config()) == "groq":
+            if provider == "groq":
                 threading.Thread(target=groq_client.default_client.warm_up,
-                                 args=(secrets.get_groq_api_key(),), daemon=True).start()
+                                 args=(cfg["api_key"],), daemon=True).start()
             if self.status != "ready":
                 self._set_status("ready", "Ready")
                 self._update_tray()
@@ -328,17 +316,21 @@ class App(QObject):
         if self.dictation is None or self._reloading_local:
             self.pill.show_message("Still loading the speech model…", ms=1500)
             return False
+        if self.testing_speed or self.dictation.recording:
+            return False
         target = inserter.destination()
         app_name = inserter.foreground_app()
-        if not self.use_cloud() and self.settings["language"] in ("hi", "hinglish") and (
-                engine.resolve_offline_model(self.settings["offline_model"], self.settings["language"]) != "nemotron"
-                or not engine.is_nemotron_installed()):
+        cfg = self._dictation_config()
+        cloud = providers.route(cfg) != "offline"
+        if not cloud and cfg["language"] in ("hi", "hinglish") and (
+                not engine.is_nemotron_installed()
+                or (cfg["offline_model"] == "parakeet" and engine.is_model_installed())):
             self.pill.show_message("Hindi needs Nemotron or a cloud key.", error=True, ms=5000)
             return False
-        include_text = self.use_cloud() and self.settings["cleanup_style"] != "exact"
+        include_text = cloud and cfg["cleanup_style"] != "exact"
         ctx_future = self.caret.start_context(target, include_text) if target else None
         tag = dictation.DictationTag(app=app_name, context_future=ctx_future, target=target)
-        if self.testing_speed or not self.dictation.listen(hands_free, tag=tag):
+        if not self.dictation.listen(hands_free, tag=tag, config=cfg):
             return False
         self._capture_tag = tag
         self.fixes.finish()  # its last look at the previous dictation, before this one is pasted
@@ -503,8 +495,9 @@ class App(QObject):
         if self.settings["private_mode"] or not self.settings["learn_fixes"]:
             return
         change = learn.learning(self.settings, fix)
-        settings.save(self.settings)  # what learn.learning remembered, even if nothing changes
         if change is None:
+            if not fix.strong:
+                settings.save(self.settings)  # remember the first occurrence of a real word
             return
         option, value, undo_value = change
         learn.mark(self.settings, fix.write)  # shown as learned on the Words page
@@ -564,7 +557,7 @@ class App(QObject):
             self._fixes_timer.stop()
             self.fixes.finish()
         settings.save(self.settings)
-        self.apply_settings()
+        self.apply_settings(key)
         if key in ("engine_mode", "offline_model", "language", "private_mode", "provider", "cleanup_style"):
             self.sync_engine()
         else:
@@ -665,7 +658,7 @@ class App(QObject):
 
         threading.Thread(target=run, daemon=True).start()
 
-    def apply_settings(self):
+    def apply_settings(self, changed: str | None = None):
         """Hands the settings to the parts that use them: at start and after every change."""
         if self.settings["keep_history"] != history.keep:
             history.keep = self.settings["keep_history"]
@@ -677,7 +670,7 @@ class App(QObject):
                 self._idle_timer.start()
         else:
             self._idle_timer.stop()
-            if self.dictation:
+            if changed == "save_memory" and self.dictation:
                 self.dictation.preload()  # turned off while unloaded: bring it back now
         self.pill.set_show_idle(self.settings["show_bar"])
         if self.settings["show_bar"]:
@@ -685,7 +678,9 @@ class App(QObject):
         else:
             self._fullscreen_timer.stop()
         if self.dictation:
-            self.dictation.vocab = vocabulary.Vocabulary(vocabulary.terms(self.settings))
+            self.dictation.reduce_cpu = self.settings["reduce_cpu"]
+            if changed in (None, "dictionary", "vocabulary"):
+                self.dictation.vocab = vocabulary.Vocabulary(vocabulary.terms(self.settings))
             # Taken from the next dictation on (a stream kept open for the old one is closed then).
             # One that isn't connected falls back to Windows' default until it's back.
             self.dictation.mic = self.settings["microphone"]

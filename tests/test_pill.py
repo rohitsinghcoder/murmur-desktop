@@ -61,6 +61,20 @@ def test_processing_only_follows_recording(bar):
     assert bar.state == "rest"
 
 
+def test_static_hover_and_messages_sleep_and_wake_on_input(bar):
+    bar.ready("Click to dictate")
+    bar.enterEvent(None)
+    bar.run(1)
+    assert bar.hover and not bar.timer.isActive()
+    bar.leaveEvent(None)
+    assert bar.timer.isActive()
+    bar.show_message("Copied", ms=5000)
+    bar.run(1)
+    assert not bar.timer.isActive() and bar._message_timer.isActive()
+    bar._end_message()
+    assert bar.state == "rest" and bar.timer.isActive()
+
+
 def test_a_long_message_is_cut_short_to_fit_with_its_action(bar):
     done = []
     bar.show_message("x" * 500, action="Undo", on_click=lambda: done.append(1))

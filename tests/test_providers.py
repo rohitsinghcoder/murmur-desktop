@@ -221,6 +221,24 @@ def test_gemini_primary_single_request_keeps_other_services_idle(monkeypatch):
     assert not groq.mock_calls and not local.mock_calls
 
 
+def test_live_defers_joining_the_clip_until_recovery(monkeypatch):
+    google = Mock()
+    google.cooldown.return_value = 0
+    google.stream.return_value = "Hello."
+    monkeypatch.setattr(gemini, "default_client", google)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        session = providers.CloudSession(config(provider="live"), Mock(), pool, groq_client.CancelHandle(), None)
+        session.add(np.full(SR, .1, np.float32))
+        session.add(np.full(SR, .2, np.float32))
+        join = Mock(wraps=np.concatenate)
+        monkeypatch.setattr(np, "concatenate", join)
+        assert session.finish().text == "Hello."
+        join.assert_not_called()
+        clip = session.segments[0].audio
+        assert len(clip) == 2 * SR and clip is session.segments[0].audio
+        join.assert_called_once()
+
+
 def test_gemini_live_interruption_falls_back_to_same_service(monkeypatch):
     google = Mock()
     google.cooldown.return_value = 0

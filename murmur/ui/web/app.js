@@ -1513,7 +1513,7 @@ function sampleBridge() {
   const options = {
     private_mode: false, provider: "groq", engine_mode: "hybrid", cleanup_style: "smart", cloud_model: "accurate", auto_adapt_tone: true,
     language: "en", offline_model: "auto",
-    remove_fillers: true, digits: true, voice_commands: true, sounds: false, save_memory: false, show_bar: true, microphone: "", onboarded: !params.has("setup"), keep_history: "forever",
+    remove_fillers: true, digits: true, voice_commands: true, sounds: false, save_memory: false, reduce_cpu: false, show_bar: true, microphone: "", onboarded: !params.has("setup"), keep_history: "forever",
     vocabulary: ["Kubernetes", "Wispr Flow", "Supabase", "QWebEngine", "JSON"], learn_fixes: true,
     dictionary: [["sherpa onnx", "sherpa-onnx"], ["rohid", "Rohit"], ["anirud", "Anirudh"], ["a nirudh", "Anirudh"]],
     snippets: [["my email", "rohit@example.com"], ["sign off", "Thanks,\nRohit"]],

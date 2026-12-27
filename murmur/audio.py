@@ -13,6 +13,10 @@ def db(chunk: np.ndarray) -> float:
 
 
 def level(chunk: np.ndarray) -> float:
+    return meter_level(db(chunk))
+
+
+def meter_level(volume: float) -> float:
     """Loudness of a chunk mapped to 0..1: room noise (about -52 dB on a laptop mic) stays at 0,
     quiet speech (-40 dB) is about 0.3, and loud speech (-20 dB) fills it."""
-    return min(1.0, max(0.0, (db(chunk) + 50) / 30))
+    return min(1.0, max(0.0, (volume + 50) / 30))

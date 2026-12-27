@@ -14,6 +14,19 @@ def _tone(secs: float, amp: float = 0.2) -> np.ndarray:
     return (amp * np.sin(2 * np.pi * 260.0 * t)).astype(np.float32)
 
 
+def test_keys_share_one_read_and_pick_up_changes(monkeypatch):
+    calls = []
+
+    def read():
+        calls.append(1)
+        return {"groq_api_key_enc": secrets.protect(str(len(calls))), "gemini_api_key_enc": secrets.protect("test")}
+
+    monkeypatch.setattr(secrets, "_read_store", read)
+    assert secrets.get_api_keys() == ("1", "test")
+    assert secrets.get_api_keys() == ("2", "test")
+    assert len(calls) == 2
+
+
 def test_dpapi_protect_and_unprotect_roundtrip():
     secret = "gsk_test_0123456789abcdef"
     enc = secrets.protect(secret)

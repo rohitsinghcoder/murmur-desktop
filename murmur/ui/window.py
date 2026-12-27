@@ -60,17 +60,19 @@ class Bridge(QObject):
     def __init__(self, app):
         super().__init__()
         self.app = app
+        self._state_pending = False
+        self._history_pending = False
         self._history_timer = QTimer(self, singleShot=True, interval=HISTORY_DELAY_MS,
-                                     timeout=self.historyChanged.emit)
+                                     timeout=self.refresh_pending)
         # Kept, so detach() can undo them when the window is released (see MainWindow.release).
         self._links = [
-            (app.status_changed, self.stateChanged),
-            (app.hotkey_changed, lambda _: self.stateChanged.emit()),
+            (app.status_changed, self._state_changed),
+            (app.hotkey_changed, self._state_changed),
             (app.history_changed, self._history_later),
             (app.hotkey_recorded, self._recorded),
             (app.speed_result, self.speedResult),
-            (app.theme_changed, lambda _: self.stateChanged.emit()),
-            (app.paused_changed, lambda _: self.stateChanged.emit()),
+            (app.theme_changed, self._state_changed),
+            (app.paused_changed, self._state_changed),
             (app.gemini_test_result, lambda ok, msg: self.geminiTestResult.emit(json.dumps({"ok": ok, "message": msg}))),
             (app.groq_test_result, lambda ok, msg: self.groqTestResult.emit(json.dumps({"ok": ok, "message": msg}))),
             (app.retry_result, lambda ok, msg: self.retryResult.emit(json.dumps({"ok": ok, "message": msg}))),
@@ -89,17 +91,41 @@ class Bridge(QObject):
         self._history_timer.stop()
         self.monitor.stop()
 
+    def _visible(self):
+        window = self.app.window
+        return window is not None and window.isVisible() and not window.isMinimized()
+
+    @Slot()
+    def _state_changed(self):
+        self._state_pending = not self._visible()
+        if not self._state_pending:
+            self.stateChanged.emit()
+
+    @Slot()
     def _history_later(self):
-        """History changed (a dictation): the page reads it again shortly, if it's on screen.
-        Hidden, it reads it when shown (MainWindow.bring_to_front)."""
-        if self.app.window is not None and self.app.window.isVisible():
+        self._history_pending = True
+        if self._visible():
             self._history_timer.start()
+
+    def refresh_pending(self):
+        """Coalesce updates while the window is closed or minimized."""
+        if not self._visible():
+            return
+        if self._state_pending:
+            self._state_changed()
+        if self._history_pending:
+            self._history_pending = False
+            self._history_timer.stop()
+            self.historyChanged.emit()
 
     @Slot(result=str)
     def state(self) -> str:
         a = self.app
-        raw_key = secrets.get_groq_api_key()
-        google = secrets.get_gemini_api_key()
+        raw_key, google = secrets.get_api_keys()
+        provider = providers.route({**a.settings, "api_key": raw_key, "gemini_key": google})
+        installed = engine.installed_models()
+        kind = engine.resolve_offline_model(a.settings["offline_model"], a.settings["language"], installed=installed)
+        offline_label = engine.label_for(kind)
         gc = gemini.default_client
         q = groq_client.default_client.quota
         return json.dumps({
@@ -109,10 +135,10 @@ class Bridge(QObject):
             "status": a.status,
             "statusText": a.status_text,
             "version": VERSION,
-            "model": a.active_model_label(),
-            "offlineModelLabel": a.offline_model_label(),
-            "cloudActive": a.use_cloud(),
-            "route": providers.route(a._dictation_config()),
+            "model": a.active_model_label(provider, offline_label),
+            "offlineModelLabel": offline_label,
+            "cloudActive": provider != "offline",
+            "route": provider,
             "geminiKey": bool(google),
             "geminiUsage": {"requests": gc.requests, "streams": gc.streams, "cooldown": gc.cooldown(),
                             "liveCooldown": gc.cooldown(gemini.LIVE)},
@@ -122,8 +148,7 @@ class Bridge(QObject):
             "lastSource": a.last_source,
             "pendingRetryMs": None if a.settings["private_mode"] else retry_cache.pending_audio_ms(),
             "models": {
-                "parakeet": engine.is_model_installed(),
-                "nemotron": engine.is_nemotron_installed(),
+                **installed,
                 "loaded": engine.loaded_kind(),
                 "downloading": a.downloading_model,
             },
@@ -375,11 +400,13 @@ class MainWindow(QWidget):
     def showEvent(self, event):
         super().showEvent(event)
         frame.refresh(int(self.winId()))
+        self.bridge.refresh_pending()
 
     def changeEvent(self, event):
         super().changeEvent(event)
         if event.type() == QEvent.WindowStateChange:
             self.bridge.maximizedChanged.emit(self.isMaximized())
+            self.bridge.refresh_pending()
 
     def _window_action(self, action: str):
         if action == "minimize":
@@ -396,7 +423,7 @@ class MainWindow(QWidget):
         style.title_bar(self, self.app.theme)
         self.raise_()
         self.activateWindow()
-        self.bridge.historyChanged.emit()
+        self.bridge.refresh_pending()
 
     def release(self):
         """Frees the window (its web view is ~130 MB) once it's been closed a while; Murmur makes
@@ -412,4 +439,5 @@ class MainWindow(QWidget):
         self.app.cancel_hotkey_recording()
         self.bridge.hotkeyRecorded.emit(json.dumps({"cancelled": True}))
         self.hide()
+        self.bridge._history_later()  # refresh dates and external edits when reopened
         self.app.window_closed()

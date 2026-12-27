@@ -5,8 +5,10 @@ other apps (like Notepad for "Open history") can't find them.
 """
 import json
 import os
+import threading
 import time
 from datetime import date, timedelta
+from functools import wraps
 from pathlib import Path
 
 DIR = Path.home() / ".murmur"
@@ -34,8 +36,26 @@ def _migrate():
 
 
 _last_time = 0
+# Recovery runs on a worker while the UI can append, prune, or delete. Keep the
+# file and its in-memory snapshot in step across each read/modify/write.
+_lock = threading.RLock()
+_cache: tuple[tuple, list[dict]] = ((), [])
 
 
+def _locked(fn):
+    @wraps(fn)
+    def run(*args, **kwargs):
+        with _lock:
+            return fn(*args, **kwargs)
+    return run
+
+
+def _file_key() -> tuple:
+    stat = FILE.stat()
+    return str(FILE), stat.st_mtime_ns, stat.st_size
+
+
+@_locked
 def add(text: str, audio_ms: int, app: str | None, source: str | None = None):
     if app == TRY_IT or keep == "off" or not text.strip():
         return
@@ -43,39 +63,54 @@ def add(text: str, audio_ms: int, app: str | None, source: str | None = None):
     DIR.mkdir(parents=True, exist_ok=True)
     # The time is also the entry's id (delete, undo), so it must be unique: two dictations saved
     # within the same millisecond would otherwise be deleted together.
-    global _last_time
+    global _last_time, _cache
     _last_time = max(int(time.time() * 1000), _last_time + 1)
     entry = {"time": _last_time, "text": text, "audioMs": audio_ms, "app": app}
     if source:
         entry["source"] = source
     line = (json.dumps(entry, ensure_ascii=False) + "\n").encode("utf-8")
     with FILE.open("a+b") as f:
+        cached = _cache[0] and _cache[0] == _file_key()
         # A line cut short (power lost mid-write) is skipped by load(); this one mustn't join it.
         if f.seek(0, os.SEEK_END):
             f.seek(-1, os.SEEK_END)
             if f.read(1) != b"\n":
                 line = b"\n" + line
         f.write(line)
+    if cached:
+        # Only extend the snapshot we actually appended to. An external edit
+        # or a retention rewrite invalidates it on the next load.
+        key = _file_key()
+        if key[2] == _cache[0][2] + len(line):
+            _cache[1].insert(0, entry)
+            _cache = (key, _cache[1])
     prune()
 
 
 def _write(entries: list[dict]):
     """Replaces the history with these entries (newest first, as load() gives them)."""
+    global _cache
     DIR.mkdir(parents=True, exist_ok=True)
     tmp = FILE.with_suffix(".tmp")
     tmp.write_text("".join(json.dumps(e, ensure_ascii=False) + "\n" for e in entries[::-1]), encoding="utf-8")
     tmp.replace(FILE)
+    _cache = (_file_key(), entries)
 
 
+@_locked
 def delete(entry_time: int):
     """Removes the entry with this timestamp."""
     _write([e for e in load() if e.get("time") != entry_time])
 
 
+@_locked
 def clear():
+    global _cache
     FILE.unlink(missing_ok=True)
+    _cache = ((), [])
 
 
+@_locked
 def prune():
     """Drops dictations older than the `keep` setting allows."""
     days = KEEP.get(keep)
@@ -143,20 +178,16 @@ def stats(entries: list[dict]) -> dict:
             "minutesSaved": round(max(0.0, typing - minutes)) if spoke else 0}
 
 
-# The last load, by the file's path, time and size: it's asked for after every dictation and
-# whenever the window or the tray menu opens, and a long history takes a while to read.
-_cache: tuple[tuple, list[dict]] = ((), [])
-
-
+@_locked
 def load() -> list[dict]:
     """Newest first. Don't change the entries: they're shared with the next load."""
     global _cache
     _migrate()
     try:
-        stat = FILE.stat()
+        key = _file_key()
     except FileNotFoundError:
+        _cache = ((), [])
         return []
-    key = (str(FILE), stat.st_mtime_ns, stat.st_size)
     if _cache[0] != key:
         out = []
         for line in FILE.read_text(encoding="utf-8").splitlines():

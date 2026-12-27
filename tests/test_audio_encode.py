@@ -28,6 +28,16 @@ def test_trim_returns_empty_for_silent_audio():
     assert prep.peak_rms == 0.0
 
 
+def test_trim_keeps_partial_last_frame_without_mutating_retry_audio():
+    clip = np.zeros(SR + 17, np.float32)
+    clip[-17:] = -0.04
+    original = clip.copy()
+    prepared = audio_encode.trim_and_normalize(clip)
+    assert np.isclose(prepared.peak_rms, 0.04)
+    assert np.allclose(prepared.samples[-17:], -0.18)
+    assert np.array_equal(original, clip)
+
+
 def test_trim_boosts_quiet_speech_without_clipping():
     quiet = _tone(1.0, amp=0.04)
     prep = audio_encode.trim_and_normalize(quiet, SR)

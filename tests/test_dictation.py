@@ -223,6 +223,44 @@ def test_silent_microphone_is_reported_instead_of_transcribed(mic):
     assert list(results) == ["silent"]
 
 
+def test_muted_input_does_not_wake_an_unloaded_model(mic, monkeypatch):
+    d, results, play = mic
+    d.unload()
+    d.executor.submit(lambda: None).result()
+    loads = []
+    monkeypatch.setattr(dictation.engine, "load_warmed", lambda *args: loads.append(args))
+    dictate(d, results, play(quiet(21)))
+    assert list(results) == ["silent"] and not loads
+
+
+def test_meter_and_recognizer_share_one_level_read_per_block(mic, monkeypatch):
+    from murmur import recording
+
+    d, results, play = mic
+    reads, levels = [], []
+    original = recording.db
+
+    def measure(frame):
+        reads.append(len(frame))
+        return original(frame)
+
+    monkeypatch.setattr(dictation, "db", measure)
+    monkeypatch.setattr(recording, "db", measure)
+    d.on_level = levels.append
+    dictate(d, results, play(np.concatenate([quiet(1), speech(1)])))
+    assert len(reads) == len(levels) == 40
+    assert min(levels) == 0 and max(levels) > 0.5
+    assert results["done"][0].split() == ["w"] * words(1)
+    assert results["done"][1] == 2000
+
+
+@pytest.mark.parametrize("blocks, expected", [(0, 0.2), (2, 0.2), (3, 0.05), (6, 0.05), (7, 0)])
+def test_quick_stop_only_after_a_pause(blocks, expected):
+    from murmur.recording import stop_tail
+
+    assert stop_tail(blocks * FRAME, dictation.TAIL_S) == expected
+
+
 def test_quiet_room_is_transcribed_as_usual(mic):
     d, results, play = mic
     fake = play(np.concatenate([room(0.5), speech(1) + room(1), room(0.5)]))
@@ -374,7 +412,7 @@ def test_pieces_join_without_doubled_punctuation(pieces, text):
 
 def test_an_unloaded_model_loads_again_when_needed(monkeypatch):
     loads = []
-    monkeypatch.setattr(dictation.engine, "load", lambda: loads.append(1) or "model")
+    monkeypatch.setattr(dictation.engine, "load", lambda num_threads: loads.append(num_threads) or "model")
     monkeypatch.setattr(dictation.engine, "transcribe", lambda rec, audio, vocab=None: f"{rec} heard {len(audio)}")
     monkeypatch.setattr(dictation.engine, "unload", lambda: None)
     d = dictation.Dictation("model")
@@ -383,7 +421,7 @@ def test_an_unloaded_model_loads_again_when_needed(monkeypatch):
     d.executor.submit(lambda: None).result()  # unloading is queued on the decode thread
     assert not d.loaded
     assert d.transcribe(np.zeros(10, np.float32)) == "model heard 10"
-    assert loads == [1] and d.loaded
+    assert loads == [4] and d.loaded
 
 
 # Cuts: each piece keeps whole words, by when each began, with the punctuation after them.

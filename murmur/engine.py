@@ -54,9 +54,14 @@ def _find(directory: Path, prefix: str) -> Path | None:
 
 
 def is_model_installed(directory: Path = MODEL_DIR) -> bool:
-    return all(_find(directory, p) for p in ("encoder", "decoder", "joiner")) and (
-        directory / "tokens.txt"
-    ).exists()
+    try:
+        names = [p.name.lower() for p in directory.iterdir()]
+    except OSError:
+        return False
+    return "tokens.txt" in names and all(
+        any(n.startswith(prefix) and n.endswith(".onnx") for n in names)
+        for prefix in ("encoder", "decoder", "joiner")
+    )
 
 
 def is_nemotron_installed(directory: Path | None = None) -> bool:
@@ -68,11 +73,18 @@ def any_local_model_installed() -> bool:
     return is_model_installed(MODEL_DIR) or is_nemotron_installed(NEMOTRON_DIR)
 
 
-def resolve_offline_model(preference: str = "auto", language: str = "en") -> str:
+def installed_models() -> dict[str, bool]:
+    return {"parakeet": is_model_installed(MODEL_DIR), "nemotron": is_nemotron_installed(NEMOTRON_DIR)}
+
+
+def resolve_offline_model(preference: str = "auto", language: str = "en", *,
+                          installed: dict[str, bool] | None = None) -> str:
     """Chooses which local model ('parakeet' or 'nemotron') should run for the given preference
     and language, falling back to whichever local model is installed."""
-    has_parakeet = is_model_installed(MODEL_DIR)
-    has_nemotron = is_nemotron_installed(NEMOTRON_DIR)
+    if installed is None:
+        installed = installed_models()
+    has_parakeet = installed["parakeet"]
+    has_nemotron = installed["nemotron"]
     pref = (preference or "auto").lower()
     if pref == "nemotron":
         if has_nemotron or not has_parakeet:
@@ -171,6 +183,19 @@ def load_nemotron(num_threads: int = 4, directory: Path | None = None) -> sherpa
         )
         _loaded_kind = "nemotron"
         return _nemotron
+
+
+def load_warmed(kind: str, reduce_cpu: bool):
+    """Use the same thread budget on startup, after idle, and for cloud fallback."""
+    threads = 2 if reduce_cpu else 4
+    silence = np.zeros(SAMPLE_RATE, dtype=np.float32)
+    if kind == "nemotron":
+        rec = load_nemotron(num_threads=threads)
+        transcribe_nemotron(rec, silence, "en")
+    else:
+        rec = load(num_threads=threads)
+        transcribe(rec, silence)
+    return rec
 
 
 def unload():
