@@ -179,7 +179,7 @@ class App(QObject):
         groq, google = secrets.get_api_keys()
         return {**self.settings, "api_key": groq, "gemini_key": google}
 
-    def _make_dictation(self, rec, kind: str | None) -> dictation.Dictation:
+    def _make_dictation(self, rec, kind: str | None, *, hotwords: bool = False) -> dictation.Dictation:
         d = dictation.Dictation(
             rec, on_level=self.level.emit, on_done=self.done.emit, on_error=self.error.emit,
             on_silent=self.silent.emit, on_auto_stop=self.auto_stopped.emit,
@@ -192,6 +192,7 @@ class App(QObject):
             reduce_cpu=self.settings["reduce_cpu"],
         )
         d._rec_kind = kind
+        d._rec_hotwords = kind == "parakeet" and hotwords
         return d
 
     def active_model_label(self, provider: str, offline_label: str) -> str:
@@ -222,9 +223,10 @@ class App(QObject):
         try:
             kind = engine.resolve_offline_model(self.settings.get("offline_model", "auto"),
                                                 self.settings.get("language", "en"))
-            rec = engine.load_warmed(kind, self.settings["reduce_cpu"])
+            has_vocab = bool(vocabulary.terms(self.settings))
+            rec = engine.load_warmed(kind, self.settings["reduce_cpu"], has_vocab)
             log.info("Speech model (%s) loaded in %.1f s", kind, time.perf_counter() - t0)
-            self.dictation = self._make_dictation(rec, kind)
+            self.dictation = self._make_dictation(rec, kind, hotwords=has_vocab)
         except Exception as e:
             log.exception("Couldn't load the speech model")
             self.load_failed.emit(str(e))
@@ -368,8 +370,8 @@ class App(QObject):
                 self._flush_backlog(quiet=True)
             elif (self._capture_tag and not self._capture_tag.private and not self._capture_tag.exact
                   and self._capture_tag.target == inserter.destination()):
-                # Asks the app what's before the caret while the transcription is finished.
-                self._capture_tag.caret = (self.caret.start(), time.monotonic())
+                # Asks the app what's before the caret (plus UIA field identity) while transcribing.
+                self._capture_tag.caret = (self.caret.start_finish(self._capture_tag.target), time.monotonic())
             self._capture_tag = None
 
     def on_cancel(self):
@@ -426,7 +428,7 @@ class App(QObject):
             if not isinstance(tag, dictation.DictationTag):
                 tag = dictation.DictationTag(app=app, target=inserter.destination())
             how = "held"
-            if self.caret.matches(tag):
+            if self.caret.matches(tag, typed_at=self.keys.typed_at):
                 how, text = self._insert(text, *tag.caret, quiet=quiet, replace_selection=replace_selection, tag=tag)
             if how == "held":
                 # Never redirect an old dictation to the newly focused field or overwrite its clipboard.
@@ -452,9 +454,12 @@ class App(QObject):
         if replace_selection or tag.exact or tag.private:
             space = False
         else:
-            before = self.caret.result(read, read_started)
+            raw_before = self.caret.result(read, read_started)
+            before = raw_before.before if isinstance(raw_before, spacing.CaretSnapshot) else raw_before
             follows = self.last_insert.follows(window, self.keys.typed_at, time.monotonic())
-            text, space = spacing.fit(text, before, follows, self.settings["snippets"], vocabulary.terms(self.settings))
+            terms = (self.dictation.vocab.terms if self.dictation and self.dictation.vocab is not None
+                     else vocabulary.terms(self.settings))
+            text, space = spacing.fit(text, before, follows, self.settings["snippets"], terms)
         how = inserter.paste(text, space_before=space, target=tag.target)
         if how == "held":
             return how, text

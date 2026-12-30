@@ -268,3 +268,242 @@ def test_gemini_pinned_uses_local_when_limited(monkeypatch):
         result = session.finish()
     assert result.text == "Local result"
     assert google.requests == 0 and not groq.mock_calls
+
+
+@pytest.mark.parametrize("raw", [
+    "Sounds good.",
+    "Got it, thanks!",
+    "See you tomorrow.",
+    "Looks good to me.",
+    "Are you ready?",
+])
+def test_needs_llm_cleanup_skips_short_clean_english(raw):
+    assert providers._needs_llm_cleanup(raw, config(cleanup_style="smart", language="en")) is False
+
+
+@pytest.mark.parametrize("raw, overrides", [
+    ("Um, sounds good.", {}),
+    ("sounds good", {}),
+    ("Sounds good", {}),
+    ("Meet at five.", {}),
+    ("Meet at 5.", {}),
+    ("Send it, scratch that.", {}),
+    ("New line please.", {}),
+    ("The the build failed.", {}),
+    ("We should keep all details here.", {}),  # > 5 words
+    ("Sounds good.", {"cleanup_style": "polish"}),
+    ("Sounds good.", {"language": "hi"}),
+    ("Sounds good.", {"language": "auto"}),
+])
+def test_needs_llm_cleanup_keeps_llm_when_needed(raw, overrides):
+    assert providers._needs_llm_cleanup(raw, config(**overrides)) is True
+
+
+def test_finalize_fast_path_skips_llm_but_keeps_user_rules():
+    client = Mock()
+    cfg = config(cleanup_style="smart", language="en", dictionary=[["rohid", "Rohit"]])
+    result = providers.finalize(
+        [providers.Result("Thanks, rohid.", "Cloud · Whisper v3", "Cloud")],
+        cfg,
+        client,
+        groq_client.CancelHandle(),
+    )
+    assert result.text == "Thanks, Rohit."
+    assert result.source == "Cloud"
+    client.clean_transcript.assert_not_called()
+
+
+def test_live_uses_60_90_120_rollover(monkeypatch):
+    google = Mock()
+    google.cooldown.return_value = 0
+    google.stream.return_value = "Long live turn."
+    monkeypatch.setattr(gemini, "default_client", google)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        session = providers.CloudSession(config(provider="live"), Mock(), pool, groq_client.CancelHandle(), None)
+        # 25 s speech + 1 s pause would roll over at 18 s on Groq, but stays a single turn on Live.
+        session.add(np.full(25 * SR, .1, np.float32))
+        session.add(np.zeros(SR, np.float32))
+        result = session.finish()
+    assert result.text == "Long live turn."
+    assert len(session.segments) == 1
+    google.stream.assert_called_once()
+
+
+def test_live_coalesces_50ms_blocks_to_100ms_and_flushes_tail_before_activity_end(monkeypatch):
+    sock = Mock()
+    sent = []
+    replies = queue.Queue()
+    replies.put(json.dumps({"setupComplete": {}}))
+
+    def send(data):
+        msg = json.loads(data)
+        sent.append(msg)
+        if "activityEnd" in msg.get("realtimeInput", {}):
+            replies.put(json.dumps({"serverContent": {"inputTranscription": {"text": "coalesced"}}}))
+            replies.put(json.dumps({"serverContent": {"generationComplete": True}}))
+
+    sock.send.side_effect = send
+    sock.recv.side_effect = lambda: replies.get(timeout=1)
+    monkeypatch.setattr(gemini.websocket, "create_connection", lambda *a, **kw: sock)
+
+    frames = queue.Queue()
+    # Three 50 ms blocks -> one coalesced 100 ms audio message + one trailing 50 ms flush before activityEnd.
+    for _ in range(3):
+        frames.put(np.ones(800, np.float32) * 0.1)
+    frames.put(None)
+
+    assert gemini.Client().stream("test", {}, frames, groq_client.CancelHandle()) == "coalesced"
+    audio_msgs = [m for m in sent if "audio" in m.get("realtimeInput", {})]
+    end_idx = next(i for i, m in enumerate(sent) if "activityEnd" in m.get("realtimeInput", {}))
+    last_audio_idx = max(i for i, m in enumerate(sent) if "audio" in m.get("realtimeInput", {}))
+    assert len(audio_msgs) == 2
+    assert last_audio_idx < end_idx
+
+
+def test_live_cancel_uses_non_blocking_shutdown(monkeypatch):
+    sock = Mock()
+    gate = queue.Queue()
+    recv_calls = [0]
+
+    def recv():
+        recv_calls[0] += 1
+        if recv_calls[0] == 1:
+            return json.dumps({"setupComplete": {}})
+        return gate.get(timeout=2)
+
+    def shutdown():
+        gate.put(None)
+
+    sock.recv.side_effect = recv
+    sock.shutdown.side_effect = shutdown
+    monkeypatch.setattr(gemini.websocket, "create_connection", lambda *a, **kw: sock)
+
+    cancel = groq_client.CancelHandle()
+    frames = queue.Queue()
+    monkeypatch.setattr(sock, "send", lambda data: cancel.cancel() if "activityStart" in data else None)
+    with pytest.raises(groq_client.CancelledError):
+        gemini.Client().stream("test", {}, frames, cancel)
+    sock.shutdown.assert_called_once()
+    sock.close.assert_not_called()
+
+
+def test_gemini_transcribe_uses_compressed_upload_over_5s(monkeypatch):
+    client = gemini.Client()
+    seen_bodies = []
+
+    def fake_request(key, path, body=None, cancel=None):
+        seen_bodies.append(body)
+        return {"candidates": [{"finishReason": "STOP", "content": {"parts": [{"text": "ok"}]}}]}
+
+    monkeypatch.setattr(client, "_request", fake_request)
+    monkeypatch.setattr(gemini.audio_encode, "_encode_mp3", lambda samples, sr: b"MP3DATA")
+
+    # <= 5 s stays WAV.
+    assert client.transcribe("k", np.zeros(4 * SR, np.float32), {}, groq_client.CancelHandle()) == "ok"
+    assert seen_bodies[-1]["contents"][0]["parts"][0]["inlineData"]["mimeType"] == "audio/wav"
+
+    # > 5 s uses compressed upload via encode_for_upload.
+    assert client.transcribe("k", np.zeros(6 * SR, np.float32), {}, groq_client.CancelHandle()) == "ok"
+    assert seen_bodies[-1]["contents"][0]["parts"][0]["inlineData"]["mimeType"] == "audio/mpeg"
+
+
+def test_gemini_pool_reuses_keepalive_and_retries_stale_socket(monkeypatch):
+    client = gemini.Client()
+    created = []
+
+    class FakeResp:
+        def __init__(self, payload, status=200):
+            self.status = status
+            self._payload = payload
+            self.will_close = False
+
+        def read(self):
+            return self._payload
+
+        def getheader(self, name, default=""):
+            return "keep-alive" if name.lower() == "connection" else default
+
+    class FakeConn:
+        def __init__(self, host, timeout=10, context=None):
+            self.timeout = timeout
+            self.sock = Mock()
+            self.connected = 0
+            self.closed = False
+            self.fail_next = False
+            created.append(self)
+
+        def connect(self):
+            self.connected += 1
+
+        def request(self, method, path, body, headers):
+            if self.fail_next:
+                self.fail_next = False
+                raise ConnectionResetError("stale")
+
+        def getresponse(self):
+            return FakeResp(b'{"ok": true}')
+
+        def close(self):
+            self.closed = True
+            self.sock = None
+
+    monkeypatch.setattr(gemini.http.client, "HTTPSConnection", FakeConn)
+    assert client._request("k", "p", {"a": 1}) == {"ok": True}
+    assert len(created) == 1 and created[0].connected == 1 and len(client._pool) == 1
+    # Second request reuses pooled keep-alive socket (no new connect).
+    assert client._request("k", "p", {"a": 2}) == {"ok": True}
+    assert len(created) == 1 and created[0].connected == 1
+    # Stale socket failure retries once on a fresh connection.
+    created[0].fail_next = True
+    assert client._request("k", "p", {"a": 3}) == {"ok": True}
+    assert len(created) == 2 and created[0].closed and created[1].connected == 1
+
+
+def test_matches_reuses_parallel_finish_snapshot_without_extra_uia_read(monkeypatch):
+    reader = spacing.CaretReader.__new__(spacing.CaretReader)
+    target = ((123, 456), 1)
+    orig = Future()
+    orig.set_result(spacing.CaretContext(field=(1, 2, 3)))
+    snap = Future()
+    snap.set_result(spacing.CaretSnapshot(before="a.", field=(1, 2, 3), blocked=False, target=target))
+    tag = SimpleNamespace(target=target, context_future=orig, replace_selection=False, selected_text=None,
+                          caret=(snap, 100.0))
+    monkeypatch.setattr(inserter, "destination", lambda: target)
+    reader.start_context = Mock(side_effect=AssertionError("should reuse finish snapshot"))
+    assert reader.matches(tag, typed_at=50.0) is True
+    # Mismatched field in finish snapshot fails safely.
+    bad_snap = Future()
+    bad_snap.set_result(spacing.CaretSnapshot(before="a.", field=(9, 9, 9), blocked=False, target=target))
+    tag.caret = (bad_snap, 100.0)
+    assert reader.matches(tag, typed_at=50.0) is False
+
+
+def test_groq_speculative_cleanup_pipelines_non_final_segments():
+    client = Mock()
+    client.transcribe_audio.side_effect = [
+        groq_client.SttResult("um first long segment here", groq_client.STT_MODEL_ACCURATE, 50),
+        groq_client.SttResult("um second final segment here", groq_client.STT_MODEL_ACCURATE, 50),
+    ]
+    cleaned_inputs = []
+
+    def fake_clean(**kw):
+        cleaned_inputs.append(kw["raw"])
+        return groq_client.CleanupResult(kw["raw"].replace("um ", "").capitalize() + ".", groq_client.LLM_MODEL_PRIMARY, 30)
+
+    client.clean_transcript.side_effect = fake_clean
+    cfg = config(provider="groq", cleanup_style="smart", language="en")
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        session = providers.CloudSession(cfg, client, pool, groq_client.CancelHandle(), None, app="Notepad")
+        session.add(np.full(19 * SR, 0.2, np.float32))
+        session.add(np.zeros(SR, np.float32))  # triggers non-final rollover flush on segment 0
+        assert len(session.segments) == 1
+        # Wait for segment 0's STT + speculative cleanup to complete while "still recording".
+        session.segments[0].future.result(timeout=5)
+        assert session.segments[0].clean_future is not None
+        session.segments[0].clean_future.result(timeout=5)
+        assert cleaned_inputs == ["um first long segment here"]
+        # Now finish segment 1; segment 0's precleaned result must be reused (only 2 total LLM calls).
+        session.add(np.full(2 * SR, 0.2, np.float32))
+        res = session.finish(app="Notepad")
+    assert res.text == "First long segment here. Second final segment here."
+    assert client.clean_transcript.call_count == 2

@@ -1,4 +1,5 @@
 import json
+import os
 import time
 
 import pytest
@@ -17,7 +18,7 @@ def store(tmp_path, monkeypatch):
 
 
 def write(entries):
-    history.FILE.write_text("".join(json.dumps(e) + "\n" for e in entries), encoding="utf-8")
+    history.FILE.write_text("".join(json.dumps(e) + "\n" for e in entries), encoding="utf-8", newline="\n")
 
 
 def entry(text, audio_ms=6000, app="chrome.exe", days_ago=0.0):
@@ -51,6 +52,55 @@ def test_append_reuses_snapshot_but_external_updates_force_a_reload(store, monke
     history.add("Third", 1000, "test")
     assert [e["text"] for e in history.load()] == ["Third", "External replacement"]
     assert reads == [history.FILE]
+
+
+def test_external_replace_with_equal_mtime_and_post_append_size_forces_reload(store, monkeypatch):
+    # Reproduces the Windows NTFS 15.6 ms clock tick flake deterministically on every OS:
+    # external replace + append ends up with the exact same mtime_ns and byte size as the
+    # pre-replace cache key. add() must invalidate _cache so load() never serves stale rows.
+    monkeypatch.setattr(history.time, "time", lambda: 1_700_000_000.0)
+    monkeypatch.setattr(history, "_last_time", 0)
+    history.add("First entry", 1000, "test")
+    history.add("Second entry", 1200, "test", source="Offline")
+    assert [e["text"] for e in history.load()] == ["Second entry", "First entry"]
+    before = history.FILE.stat()
+
+    # Exact byte length of the "Third" line that add() will write next.
+    third_line = (json.dumps({
+        "time": 1_700_000_000_002, "text": "Third", "audioMs": 1000, "app": "test"
+    }, ensure_ascii=False) + "\n").encode("utf-8")
+    base_ext = {"time": 1_700_000_000_000, "text": "", "audioMs": 1000, "app": "test"}
+    base_ext_len = len((json.dumps(base_ext, ensure_ascii=False) + "\n").encode("utf-8"))
+    pad = before.st_size - len(third_line) - base_ext_len
+    assert pad > 0
+    ext_text = "E" * pad
+    write([{**base_ext, "text": ext_text}])
+    os.utime(history.FILE, ns=(before.st_atime_ns, before.st_mtime_ns))
+
+    history.add("Third", 1000, "test")
+    # Pin mtime back to before.st_mtime_ns as Windows' coarse filesystem clock can do.
+    os.utime(history.FILE, ns=(before.st_atime_ns, before.st_mtime_ns))
+    after = history.FILE.stat()
+    assert after.st_size == before.st_size
+    assert after.st_mtime_ns == before.st_mtime_ns
+    assert [e["text"] for e in history.load()] == ["Third", ext_text]
+
+
+def test_file_key_detects_atomic_replace_with_same_size_and_mtime(store):
+    history.add("Alpha", 1000, "test")
+    assert [e["text"] for e in history.load()] == ["Alpha"]
+    before = history.FILE.stat()
+    tmp = store / "external.tmp"
+    # Same byte length as "Alpha" -> "Omega", replaced via new inode with matching mtime.
+    replaced = history.FILE.read_text(encoding="utf-8").replace("Alpha", "Omega")
+    tmp.write_text(replaced, encoding="utf-8", newline="\n")
+    os.utime(tmp, ns=(before.st_atime_ns, before.st_mtime_ns))
+    tmp.replace(history.FILE)
+    after = history.FILE.stat()
+    assert after.st_size == before.st_size
+    assert after.st_mtime_ns == before.st_mtime_ns
+    if after.st_ino != before.st_ino:
+        assert [e["text"] for e in history.load()] == ["Omega"]
 
 
 def test_cached_append_survives_truncated_line_and_pruning(store):

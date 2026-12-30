@@ -162,6 +162,17 @@ def test_typing_sends_utf16_units_as_unicode_key_presses(monkeypatch):
                      (0xD83D, down), (0xD83D, up), (0xDE00, down), (0xDE00, up)]
 
 
+def test_swap_clipboard_opens_clipboard_once(monkeypatch):
+    calls = []
+    monkeypatch.setattr(inserter, "_open_clipboard", lambda timeout=1.0: calls.append("open") or True)
+    monkeypatch.setattr(inserter, "_snapshot_open", lambda: calls.append("snap") or USER)
+    monkeypatch.setattr(inserter, "_write_open", lambda text, temporary=True: calls.append(("write", text)) or True)
+    monkeypatch.setattr(inserter.user32, "CloseClipboard", lambda: calls.append("close") or True)
+    prev, ok = inserter._swap_clipboard("Hello.")
+    assert prev == USER and ok is True
+    assert calls == ["open", "snap", ("write", "Hello."), "close"]
+
+
 # ---- Fullscreen windows (the resting bar steps aside) ------------------------------------------
 
 SCREEN = (0, 0, 1920, 1080)

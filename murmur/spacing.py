@@ -43,6 +43,15 @@ class CaretContext:
     blocked: bool = False
     field: tuple | None = None
 
+
+@dataclass(frozen=True)
+class CaretSnapshot:
+    """Parallel release-time snapshot: 2 chars before caret + UIA field identity."""
+    before: str | None = None
+    field: tuple | None = None
+    blocked: bool = False
+    target: tuple | None = None
+
 # No space after these: the dictation continues what they open.
 OPENERS = "([{<“‘«¿¡/@#$—-"
 # Dictated text starting with these attaches to what comes before it.
@@ -116,6 +125,13 @@ class CaretReader:
         self._pending = self._executor.submit(self._read)
         return self._pending
 
+    def start_finish(self, target=None) -> Future | None:
+        """Parallel release-time read capturing both before-caret chars and UIA field identity."""
+        if self._pending is not None and not self._pending.done():
+            return None
+        self._pending = self._executor.submit(self._read_finish, target)
+        return self._pending
+
     def start_context(self, target=None, include_text=True) -> Future | None:
         """Reads up to 120 chars before cursor + highlighted selection (for Cloud AI & Voice-Edit).
         Returns None if an earlier UIA read is still stuck."""
@@ -166,6 +182,31 @@ class CaretReader:
                 before = before_caret(self._uia, self._mod, element)
         return before
 
+    def _read_finish(self, target=None) -> CaretSnapshot:
+        if target and target != inserter.destination():
+            return CaretSnapshot(blocked=True, target=target)
+        if inserter.foreground_pid() == os.getpid():
+            return CaretSnapshot(target=target)
+        focus = inserter.focus_window()
+        before = edit_before_caret(focus[1]) if focus else None
+        field = None
+        if before is None and self._uia is not None:
+            element = self._uia.GetFocusedElement()
+            if element:
+                try:
+                    if element.CurrentIsPassword:
+                        return CaretSnapshot(blocked=True, target=target)
+                except Exception:
+                    return CaretSnapshot(blocked=True, target=target)
+                try:
+                    field = tuple(element.GetRuntimeId())
+                except Exception:
+                    field = None
+                before = before_caret(self._uia, self._mod, element)
+        if target and target != inserter.destination():
+            return CaretSnapshot(blocked=True, target=target)
+        return CaretSnapshot(before=before, field=field, blocked=False, target=target)
+
     def _read_context(self, target=None, include_text=True) -> CaretContext:
         if target and target != inserter.destination():
             return CaretContext(blocked=True)
@@ -176,20 +217,23 @@ class CaretReader:
         if ctx is None and self._uia is not None:
             element = self._uia.GetFocusedElement()
             if element:
-                if element.CurrentIsPassword:
+                try:
+                    if element.CurrentIsPassword:
+                        return CaretContext(blocked=True)
+                except Exception:
                     return CaretContext(blocked=True)
                 try:
                     field = tuple(element.GetRuntimeId())
                 except Exception:
                     field = None
-                data = uia_context(self._uia, self._mod, element) if include_text else None
+                data = uia_context(self._uia, self._mod, element, check_password=False) if include_text else None
                 data = data or CaretContext()
                 ctx = CaretContext(data.before_cursor, data.selected_text, data.blocked, field)
         if target and target != inserter.destination():
             return CaretContext(blocked=True)
         return ctx or CaretContext()
 
-    def matches(self, tag):
+    def matches(self, tag, typed_at: float = 0.0):
         if tag.target is None or inserter.destination() != tag.target:
             return False
         original = self.result(tag.context_future, time.monotonic())
@@ -200,7 +244,22 @@ class CaretReader:
         if original and original.selected_text and not tag.replace_selection:
             return False
         if tag.replace_selection or (original and original.field):
-            current = self.result(self.start_context(tag.target, tag.replace_selection), time.monotonic())
+            if not tag.replace_selection:
+                caret_fut, caret_started = getattr(tag, "caret", (None, 0.0))
+                if caret_fut is not None and typed_at < caret_started:
+                    snap = self.result(caret_fut, caret_started)
+                    if isinstance(snap, CaretSnapshot) and snap.target == tag.target:
+                        return bool(not snap.blocked and original and snap.field == original.field)
+            # Wait briefly for any earlier UIA read (e.g. on_finish snapshot) so start_context
+            # never fails spuriously because self._pending is still finishing.
+            started = time.monotonic()
+            pending = getattr(self, "_pending", None)
+            if pending is not None and not pending.done():
+                try:
+                    pending.result(timeout=max(0.0, started + READ_TIMEOUT_S - time.monotonic()))
+                except Exception:
+                    pass
+            current = self.result(self.start_context(tag.target, tag.replace_selection), started)
             if not current or current.blocked or not original or current.field != original.field:
                 return False
             if tag.replace_selection and current.selected_text != tag.selected_text:
@@ -208,16 +267,18 @@ class CaretReader:
         return True
 
 
-def uia_context(uia, mod, element, before_count=CONTEXT_BEFORE_CHARS, max_sel=MAX_SELECTION_CHARS) -> CaretContext | None:
+def uia_context(uia, mod, element, before_count=CONTEXT_BEFORE_CHARS, max_sel=MAX_SELECTION_CHARS,
+                *, check_password=True) -> CaretContext | None:
     """Reads up to `before_count` chars before the caret/selection and any highlighted selection
     from a UI Automation element. Returns empty context for password fields."""
     if element is None:
         return None
-    try:
-        if element.CurrentIsPassword:
+    if check_password:
+        try:
+            if element.CurrentIsPassword:
+                return CaretContext(blocked=True)
+        except Exception:
             return CaretContext(blocked=True)
-    except Exception:
-        return CaretContext(blocked=True)
     pattern = element.GetCurrentPattern(mod.UIA_TextPatternId)
     if not pattern:
         return None

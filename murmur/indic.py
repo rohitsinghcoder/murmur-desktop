@@ -40,9 +40,13 @@ def _roman(match):
     return "".join(out) or word
 
 
+_DIGITS_TRANS = str.maketrans("०१२३४५६७८९।", "0123456789.")
+_DEVANAGARI = re.compile(r"[ँ-ःअ-ह़ा-्क़-य़]+")
+
+
 def hinglish(text):
-    text = text.translate(str.maketrans("०१२३४५६७८९।", "0123456789."))
-    result = re.sub(r"[ँ-ःअ-ह़ा-्क़-य़]+", _roman, text)
+    text = text.translate(_DIGITS_TRANS)
+    result = _DEVANAGARI.sub(_roman, text)
     if text and "\u0900" <= text[0] <= "\u097f":
         result = result[:1].upper() + result[1:]
     return result
@@ -56,6 +60,7 @@ _MONTHS = r"January|February|March|April|May|June|July|August|September|October|
 _ORDINALS = ("first second third fourth fifth sixth seventh eighth ninth tenth eleventh twelfth thirteenth "
              "fourteenth fifteenth sixteenth seventeenth eighteenth nineteenth twentieth").split()
 _ORDINALS += ["twenty " + x for x in _ORDINALS[:9]] + ["thirtieth", "thirty first"]
+_ORDINAL_NUM = {name: i + 1 for i, name in enumerate(_ORDINALS)}
 _DATE = re.compile(r"\b(" + "|".join(_ORDINALS) + r") (?:of )?(" + _MONTHS + r")\b", re.I)
 
 
@@ -78,5 +83,7 @@ def format_indian(text):
             head = head[:-2]
         return "₹" + ",".join(groups) + (" " if match[0].endswith(" ") else "")
 
-    text = _MONEY.sub(money, text)
-    return _DATE.sub(lambda m: f"{_ORDINALS.index(m[1].lower())+1} {m[2].title()}", text)
+    low = text.lower()
+    if "lakh" in low or "crore" in low:
+        text = _MONEY.sub(money, text)
+    return _DATE.sub(lambda m: f"{_ORDINAL_NUM[m[1].lower()]} {m[2].title()}", text)

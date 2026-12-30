@@ -138,14 +138,19 @@ def _send(inputs: list[INPUT]):
     user32.SendInput(len(inputs), arr, ctypes.sizeof(INPUT))
 
 
-def _open_clipboard() -> bool:
+def _open_clipboard(timeout=1.0) -> bool:
     # Clipboard watchers (clipboard history, other dictation apps) open it right after every
-    # change and can hold it for a few hundred ms.
-    for _ in range(100):
+    # change and can hold it for a few hundred ms. Short progressive backoff minimizes latency
+    # on brief locks without spinning CPU on longer contention.
+    deadline = time.monotonic() + timeout
+    delay = 0.001
+    while True:
         if user32.OpenClipboard(None):
             return True
-        time.sleep(0.01)
-    return False
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(delay)
+        delay = min(0.01, delay * 2)
 
 
 def _global(data: bytes):
@@ -162,38 +167,43 @@ def _global(data: bytes):
     return h
 
 
+def _snapshot_open() -> list[tuple[int, bytes | int]] | None:
+    """Reads every format from an already-open clipboard. None if too big to copy."""
+    saved: list[tuple[int, bytes | int]] = []
+    total, fmt = 0, 0
+    while fmt := user32.EnumClipboardFormats(fmt):
+        if fmt in _UNCOPYABLE or 0x200 <= fmt <= 0x3FF:  # private and GDI-object ranges
+            continue
+        h = user32.GetClipboardData(fmt)
+        if not h:
+            continue
+        if fmt == CF_ENHMETAFILE:
+            copy = gdi32.CopyEnhMetaFileW(h, None)
+            if copy:
+                saved.append((fmt, copy))
+            continue
+        size = kernel32.GlobalSize(h)
+        total += size
+        if total > SNAPSHOT_MAX_BYTES:
+            _discard(saved)
+            return None
+        ptr = kernel32.GlobalLock(h)
+        if not ptr:
+            continue
+        try:
+            saved.append((fmt, ctypes.string_at(ptr, size)))
+        finally:
+            kernel32.GlobalUnlock(h)
+    return saved
+
+
 def _snapshot() -> list[tuple[int, bytes | int]] | None:
     """Everything on the clipboard, format by format, to put back after pasting: (format, bytes),
     or (CF_ENHMETAFILE, a copied handle). None if it can't be opened or is too big to copy."""
     if not _open_clipboard():
         return None
-    saved: list[tuple[int, bytes | int]] = []
-    total, fmt = 0, 0
     try:
-        while fmt := user32.EnumClipboardFormats(fmt):
-            if fmt in _UNCOPYABLE or 0x200 <= fmt <= 0x3FF:  # private and GDI-object ranges
-                continue
-            h = user32.GetClipboardData(fmt)
-            if not h:
-                continue
-            if fmt == CF_ENHMETAFILE:
-                copy = gdi32.CopyEnhMetaFileW(h, None)
-                if copy:
-                    saved.append((fmt, copy))
-                continue
-            size = kernel32.GlobalSize(h)
-            total += size
-            if total > SNAPSHOT_MAX_BYTES:
-                _discard(saved)
-                return None
-            ptr = kernel32.GlobalLock(h)
-            if not ptr:
-                continue
-            try:
-                saved.append((fmt, ctypes.string_at(ptr, size)))
-            finally:
-                kernel32.GlobalUnlock(h)
-        return saved
+        return _snapshot_open()
     finally:
         user32.CloseClipboard()
 
@@ -241,24 +251,46 @@ def _exclude_from_history():
             kernel32.GlobalFree(h)
 
 
+def _write_open(text: str | None, temporary=True) -> bool:
+    """Writes text into an already-open clipboard."""
+    user32.EmptyClipboard()
+    if text is not None:
+        h = _global((text + "\0").encode("utf-16-le"))
+        if not h:
+            return False
+        if not user32.SetClipboardData(CF_UNICODETEXT, h):
+            kernel32.GlobalFree(h)
+            return False
+    if temporary:
+        _exclude_from_history()
+    return True
+
+
 def _write_clipboard(text: str | None, temporary=True) -> bool:
     """Temporary text (ours, only there to be pasted) is kept out of clipboard history."""
     if not _open_clipboard():
         return False
     try:
-        user32.EmptyClipboard()
-        if text is not None:
-            h = _global((text + "\0").encode("utf-16-le"))
-            if not h:
-                return False
-            if not user32.SetClipboardData(CF_UNICODETEXT, h):
-                kernel32.GlobalFree(h)
-                return False
-        if temporary:
-            _exclude_from_history()
-        return True
+        return _write_open(text, temporary=temporary)
     finally:
         user32.CloseClipboard()
+
+
+def _swap_clipboard(text: str) -> tuple[list[tuple[int, bytes | int]] | None, bool]:
+    """Snapshots existing clipboard formats and writes temporary text under a single OpenClipboard lock."""
+    if not _open_clipboard():
+        return None, False
+    try:
+        previous = _snapshot_open()
+        if previous is None:
+            return None, False
+        return previous, _write_open(text, temporary=True)
+    finally:
+        user32.CloseClipboard()
+
+
+_DEFAULT_SNAPSHOT = _snapshot
+_DEFAULT_WRITE_CLIPBOARD = _write_clipboard
 
 
 def copy(text: str, history=True) -> bool:
@@ -275,24 +307,29 @@ def _wait_readable(timeout=0.5) -> bool:
     would find it locked and paste nothing.
     """
     end = time.monotonic() + timeout
-    while time.monotonic() < end:
+    delay = 0.001
+    while True:
         if user32.OpenClipboard(None):
             try:
                 if user32.GetClipboardData(CF_UNICODETEXT):
                     return True
             finally:
                 user32.CloseClipboard()
-        time.sleep(0.005)
-    return False
+        if time.monotonic() >= end:
+            return False
+        time.sleep(delay)
+        delay = min(0.005, delay * 2)
 
 
 def _wait_modifiers_up(timeout=MODIFIERS_WAIT_S):
     """Waits (a moment at most) until Shift, Alt and Win are let go: a dictation finishes on the
     first key of a combo hotkey released, and the rest may still be down."""
     end = time.monotonic() + timeout
+    delay = 0.002
     while (any(user32.GetAsyncKeyState(vk) & 0x8000 for vk in (VK_SHIFT, VK_MENU, VK_LWIN, VK_RWIN))
            and time.monotonic() < end):
-        time.sleep(0.01)
+        time.sleep(delay)
+        delay = min(0.01, delay * 2)
 
 
 def _ctrl_v() -> list:
@@ -368,9 +405,13 @@ def paste(text: str, space_before=False, target=None) -> str:
     global _pending
     with _lock:
         previous = _take_pending()
-        if previous is None:
-            previous = _snapshot()
-        if previous is None or not _write_clipboard(text):
+        if previous is None and _snapshot is _DEFAULT_SNAPSHOT and _write_clipboard is _DEFAULT_WRITE_CLIPBOARD:
+            previous, wrote = _swap_clipboard(text)
+        else:
+            if previous is None:
+                previous = _snapshot()
+            wrote = previous is not None and _write_clipboard(text)
+        if previous is None or not wrote:
             if previous is not None:
                 _restore(previous)  # the failed write may have emptied it
             if target is not None and destination() != target:

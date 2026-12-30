@@ -27,27 +27,32 @@ MAX_TERMS = 1000
 
 _UNSAFE = re.compile(r"[/:]+")  # hotword syntax in sherpa-onnx: "/" separates, ":" sets a score
 _SEPARATORS = re.compile(r"[-_.\s]+")
+_NON_ALNUM = re.compile(r"[\W_]+")
+_NON_ALPHA = re.compile(r"[^a-z]+")
+_SILENT_H = re.compile(r"(?<=[^aeiou])h")
+_DOUBLED = re.compile(r"(.)\1+")
+_VOWELS = re.compile(r"[aeiou]+")
 _SOUNDS = [("ph", "f"), ("ck", "k"), ("qu", "kw"), ("q", "k"), ("x", "ks"), ("c", "k"), ("z", "s"),
            ("y", "i"), ("w", "v")]
 
 
 def _key(text: str) -> str:
     """Letters and digits only, lowercase: "sherpa-onnx" and "Sherpa Onnx" give the same key."""
-    return re.sub(r"[\W_]+", "", text.lower())
+    return _NON_ALNUM.sub("", text.lower())
 
 
 def sound(text: str) -> str:
     """A rough spelling of how `text` sounds, so "Versal" and "Vercel" come out close."""
-    s = re.sub(r"[^a-z]", "", text.lower())
+    s = _NON_ALPHA.sub("", text.lower())
     for a, b in _SOUNDS:
         s = s.replace(a, b)
-    s = re.sub(r"(?<=[^aeiou])h", "", s)  # sh, th, dh, gh: the h is barely heard
-    return re.sub(r"(.)\1+", r"\1", s)  # doubled letters
+    s = _SILENT_H.sub("", s)  # sh, th, dh, gh: the h is barely heard
+    return _DOUBLED.sub(r"\1", s)  # doubled letters
 
 
 def _skeleton(s: str) -> str:
     """A sound() without its vowels, which speech models get wrong the most."""
-    return re.sub(r"[aeiou]", "", s) or s[:1]
+    return _VOWELS.sub("", s) or s[:1]
 
 
 def sounds_alike(a: str, b: str) -> float:
@@ -66,9 +71,10 @@ def terms(settings: dict) -> list[str]:
         if "\n" in term:
             continue  # a block of text, not a word
         term = " ".join(term.split())
-        if len(term) > 100 or len(_key(term)) < 3 or _key(term) in seen:
+        key = _key(term)
+        if len(term) > 100 or len(key) < 3 or key in seen:
             continue  # too short to steer by (it would match too much), or there already
-        seen.add(_key(term))
+        seen.add(key)
         out.append(term)
     return out[:MAX_TERMS]
 

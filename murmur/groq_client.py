@@ -14,6 +14,7 @@ import http.client
 import json
 import logging
 import re
+import socket
 import ssl
 import threading
 import time
@@ -152,19 +153,48 @@ class CancelHandle:
                 pass
 
 
+_ssl_ctx_lock = threading.Lock()
+_shared_ssl_ctx: ssl.SSLContext | None = None
+
+
+def shared_ssl_context() -> ssl.SSLContext:
+    """Lazily creates one shared SSLContext to avoid import-time and per-call CryptoAPI loads."""
+    global _shared_ssl_ctx
+    ctx = _shared_ssl_ctx
+    if ctx is None:
+        with _ssl_ctx_lock:
+            ctx = _shared_ssl_ctx
+            if ctx is None:
+                ctx = _shared_ssl_ctx = ssl.create_default_context()
+    return ctx
+
+
+def set_tcp_nodelay(sock) -> None:
+    if sock is not None:
+        try:
+            sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        except (OSError, AttributeError):
+            pass
+
+
 class GroqClient:
     """Thread-safe Groq API client with connection keep-alive, 429 cooldowns, and quota tracking."""
 
     def __init__(self, host: str = BASE_HOST, base_path: str = BASE_PATH):
         self.host = host
         self.base_path = base_path
-        self._ssl_ctx = ssl.create_default_context()
+        self._ssl_ctx: ssl.SSLContext | None = None
         self._lock = threading.Lock()
         self._cooldown_until_ms: dict[str, int] = {}
         self._last_network_touch_s = 0.0
         self._quota = QuotaStatus()
         self._quota_listeners: list[Callable[[QuotaStatus], None]] = []
         self._pool: list[tuple[http.client.HTTPSConnection, float]] = []
+
+    def _context(self) -> ssl.SSLContext:
+        if self._ssl_ctx is None:
+            self._ssl_ctx = shared_ssl_context()
+        return self._ssl_ctx
 
     @property
     def quota(self) -> QuotaStatus:
@@ -234,7 +264,7 @@ class GroqClient:
                     conn.close()
                 except Exception:
                     pass
-        conn = http.client.HTTPSConnection(self.host, timeout=timeout_s, context=self._ssl_ctx)
+        conn = http.client.HTTPSConnection(self.host, timeout=timeout_s, context=self._context())
         return conn, False
 
     def _return_conn(self, conn: http.client.HTTPSConnection):
@@ -261,6 +291,7 @@ class GroqClient:
                     cancel.attach(conn)
                 if not reused:
                     conn.connect()
+                    set_tcp_nodelay(conn.sock)
                 if conn.sock is not None:
                     conn.sock.settimeout(read_timeout_s)
                 conn.timeout = read_timeout_s
@@ -622,7 +653,10 @@ def build_cleanup_system_prompt(
     elif language == "auto":
         parts.append("- Keep the speaker's language(s); do not translate.\n")
 
+    # Keep static user memory before volatile app/cursor context to maximize KV prefix cache hits.
     ctx_lines: list[str] = []
+    if memory_context and memory_context.strip():
+        ctx_lines.append(memory_context.strip())
     if app_name and app_name.strip():
         clean_app = app_name.strip()
         hint = _tone_hint(clean_app) if auto_adapt_tone else ""
@@ -630,8 +664,6 @@ def build_cleanup_system_prompt(
     snippet = (before_cursor or "").strip()[-120:]
     if snippet:
         ctx_lines.append(f'Text immediately before cursor (for context only, do NOT repeat it): "{snippet}"')
-    if memory_context and memory_context.strip():
-        ctx_lines.append(memory_context.strip())
     if ctx_lines:
         parts.append("\n" + "\n".join(ctx_lines))
     return "".join(parts)
@@ -651,10 +683,10 @@ def build_voice_edit_system_prompt(
     ]
     if language == "hi":
         parts.append("Keep Hindi/Hinglish unless the instruction explicitly asks to translate.\n")
-    if app_name and app_name.strip():
-        parts.append(f"Active app: {app_name.strip()}\n")
     if memory_context and memory_context.strip():
         parts.append(memory_context.strip() + "\n")
+    if app_name and app_name.strip():
+        parts.append(f"Active app: {app_name.strip()}\n")
     return "".join(parts).strip()
 
 

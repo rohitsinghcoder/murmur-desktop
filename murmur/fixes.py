@@ -22,6 +22,7 @@ The text read stays in memory, on that thread, until the watch ends. Never logge
 import ctypes
 import logging
 import os
+import threading
 import time
 from ctypes import wintypes
 from typing import Callable
@@ -81,16 +82,29 @@ class Watcher:
         self.read_at = 0.0  # when the last read was asked for
         self._watch: _Watch | None = None  # touched on the reading thread only
         self._is_word = None
+        self._retry_lock = threading.Lock()
+        self._gen = 0
+        self._retry_timer: threading.Timer | None = None
 
     @property
     def active(self) -> bool:
         return self.window is not None
 
+    def _bump_gen(self) -> int:
+        with self._retry_lock:
+            self._gen += 1
+            gen = self._gen
+            timer, self._retry_timer = self._retry_timer, None
+        if timer is not None:
+            timer.cancel()
+        return gen
+
     def start(self, text: str, window: int):
         """Starts watching `text`, just pasted into `window` (the foreground window)."""
+        gen = self._bump_gen()
         self.window, self.started = window, time.monotonic()
         self.read_at = self.started
-        self.reader.run(lambda uia, mod: self._start(uia, mod, text, window))
+        self.reader.run(lambda uia, mod: self._start(uia, mod, text, window, gen))
 
     def check(self):
         """Reads the text again and reports fixes two reads in a row agree on."""
@@ -100,13 +114,16 @@ class Watcher:
 
     def finish(self):
         """A last read, reporting every fix in it, and the end of the watch."""
+        self._bump_gen()
         if self.active:
             self.window = None
             self.reader.run(lambda uia, mod: self._check(uia, mod, final=True))
 
     # On the reading thread.
 
-    def _start(self, uia, mod, text: str, window: int):
+    def _start(self, uia, mod, text: str, window: int, gen: int | None = None):
+        if gen is not None and gen != self._gen:
+            return
         watch = _Watch(text, window)
         self._watch = None
         if inserter.window_pid(window) == os.getpid():
@@ -118,19 +135,37 @@ class Watcher:
                 return
             if _edit_text(focus[1]) is not None:
                 watch.edit = focus[1]
-                snapshot = self._edit_snapshot
             elif uia is not None:
                 watch.element = uia.GetFocusedElement()
                 if watch.element is None or watch.element.CurrentIsPassword:
                     return
-                snapshot = lambda w: self._uia_snapshot(mod, w)  # noqa: E731
             else:
                 return
-            for _ in range(LANDED_TRIES):  # the app may still be pasting
-                if snapshot(watch):
-                    self._watch = watch
-                    return
-                time.sleep(PASTE_WAIT_S)
+            self._try_land(mod, watch, LANDED_TRIES, gen)
+        except Exception:
+            log.info("Couldn't watch the pasted text for fixes", exc_info=True)
+
+    def _try_land(self, mod, watch: _Watch, remaining: int, gen: int | None):
+        if gen is not None and gen != self._gen:
+            return
+        try:
+            ok = self._edit_snapshot(watch) if watch.edit is not None else self._uia_snapshot(mod, watch)
+            if ok:
+                self._watch = watch
+                return
+            if remaining > 1:
+                def retry():
+                    if gen is None or gen == self._gen:
+                        self.reader.run(lambda _uia, m: self._try_land(m, watch, remaining - 1, gen))
+
+                with self._retry_lock:
+                    if gen is not None and gen != self._gen:
+                        return
+                    timer = threading.Timer(PASTE_WAIT_S, retry)
+                    timer.daemon = True
+                    self._retry_timer = timer
+                    timer.start()
+                return
             log.info("Couldn't find the pasted text to watch it for fixes: %s", watch.miss)
         except Exception:
             log.info("Couldn't watch the pasted text for fixes", exc_info=True)

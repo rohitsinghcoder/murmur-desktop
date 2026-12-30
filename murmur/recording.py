@@ -12,6 +12,7 @@ from .groq_client import CancelHandle
 
 # Muted or blocked microphones can deliver exact zeros or a little dither.
 SILENT_DB = -80.0
+_WAKE = object()
 
 
 def stop_tail(quiet_samples, full):
@@ -33,13 +34,23 @@ class Recording:
     quiet: int = 0
     peak: float = -math.inf
     stalled: bool = False
+    _chunks: queue.Queue | None = field(default=None, init=False, repr=False)
+
+    def wake(self):
+        chunks = self._chunks
+        if chunks is not None:
+            chunks.put(_WAKE)
 
     def finish(self):
         if not self.released:
             self.released = time.perf_counter()
+        self.wake()
 
     def capture(self, mic, start_sink, *, tail, stall, idle, maximum):
         chunks = mic._open_mic()
+        self._chunks = chunks
+        if self.released or self.cancel.cancelled:
+            chunks.put(_WAKE)
         heard = time.monotonic()
         reopened = False
         remaining_tail = None
@@ -72,8 +83,11 @@ class Recording:
 
         try:
             while not self.cancel.cancelled:
+                timeout = 0.05
+                if self.released and remaining_tail is not None:
+                    timeout = max(0.005, min(0.05, self.released + remaining_tail - time.perf_counter()))
                 try:
-                    frame = chunks.get(timeout=0.05)
+                    frame = chunks.get(timeout=timeout)
                 except queue.Empty:
                     if not self.released and time.monotonic() - heard >= stall:
                         if reopened:
@@ -88,8 +102,11 @@ class Recording:
                                 self.stalled = True
                                 self.finish()
                 else:
-                    heard = time.monotonic()
-                    feed(frame)
+                    if frame is not _WAKE:
+                        heard = time.monotonic()
+                        feed(frame)
+                if self.cancel.cancelled:
+                    break
                 quiet = getattr(sink, "quiet", self.quiet)
                 if not self.released and (self.samples >= maximum * SR or
                                           (self.hands_free and quiet >= idle * SR)):
@@ -105,11 +122,14 @@ class Recording:
                     if time.perf_counter() >= self.released + remaining_tail:
                         break
         finally:
+            self._chunks = None
             mic._release_mic()
             if self.stalled:
                 mic.close()
         while not self.cancel.cancelled and not chunks.empty():
-            feed(chunks.get_nowait())
+            frame = chunks.get_nowait()
+            if frame is not _WAKE:
+                feed(frame)
 
 
 class OnlineSession:
@@ -120,6 +140,7 @@ class OnlineSession:
         self.stream = None
         self.jobs = []
         self.frames = []
+        self.quiet = 0  # trailing quiet samples (below -45 dB), subtracted from flush padding
 
     def _feed(self, frame):
         if self.stream is None:
@@ -127,6 +148,9 @@ class OnlineSession:
         self.stream.accept(frame)
 
     def add(self, frame, volume=None):
+        if volume is None:
+            volume = db(frame)
+        self.quiet = self.quiet + len(frame) if volume < -45 else 0
         self.frames.append(frame)
         if len(self.frames) >= 4:
             self._flush()
@@ -144,4 +168,8 @@ class OnlineSession:
         self._flush()
         for job in self.jobs:
             job.result()
-        return self.executor.submit(self.stream.finish).result() if self.stream else ""
+        if not self.stream:
+            return ""
+        # Real trailing silence already flushed part of Nemotron's 1120 ms lookahead window.
+        tail_s = max(0.15, 1.2 - self.quiet / SR)
+        return self.executor.submit(self.stream.finish, tail_s).result()

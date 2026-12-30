@@ -82,13 +82,13 @@ def trim_and_normalize(samples: np.ndarray, sample_rate: int = SR) -> PreparedAu
     tail_pad = sample_rate * TAIL_PAD_MS // 1000
     start = max(0, first_speech * frame_size - head_pad)
     end = min(arr.size, (last_speech + 1) * frame_size + tail_pad)
-    sliced = arr[start:end].copy()
+    sliced = arr[start:end]
 
     # Gently boost quiet/distant recordings without amplifying pure background hiss.
     peak = max(float(sliced.max()), -float(sliced.min()))
     if 0.015 <= peak <= 0.30:
         gain = min(0.72 / peak, 4.5)
-        sliced *= gain
+        sliced = sliced * np.float32(gain)
         np.clip(sliced, -1.0, 1.0, out=sliced)
 
     return PreparedAudio(sliced, max_rms)
@@ -97,12 +97,12 @@ def trim_and_normalize(samples: np.ndarray, sample_rate: int = SR) -> PreparedAu
 def encode_wav(samples: np.ndarray, sample_rate: int = SR) -> bytes:
     """Packs float PCM (-1..1) into a standard 16-bit mono PCM WAV byte string."""
     arr = np.asarray(samples, dtype=np.float32).reshape(-1)
-    pcm = np.clip(arr, -1.0, 1.0)
-    ints = np.clip(np.trunc(pcm * 32767.0), -32768, 32767).astype("<i2")
-    raw = ints.tobytes()
-    data_bytes = len(raw)
-    header = struct.pack(
+    data_bytes = arr.size * 2
+    out = bytearray(44 + data_bytes)
+    struct.pack_into(
         "<4sI4s4sIHHIIHH4sI",
+        out,
+        0,
         b"RIFF",
         36 + data_bytes,
         b"WAVE",
@@ -117,7 +117,14 @@ def encode_wav(samples: np.ndarray, sample_rate: int = SR) -> bytes:
         b"data",
         data_bytes,
     )
-    return header + raw
+    if arr.size:
+        dst = np.frombuffer(out, dtype="<i2", count=arr.size, offset=44)
+        scaled = np.empty(arr.size, dtype=np.float32)
+        np.clip(arr, -1.0, 1.0, out=scaled)
+        scaled *= 32767.0
+        np.trunc(scaled, out=scaled)
+        np.copyto(dst, scaled, casting="unsafe")
+    return bytes(out)
 
 
 def wav_bytes_to_floats(data: bytes) -> np.ndarray:
@@ -151,10 +158,14 @@ def _encode_mp3(samples: np.ndarray, sample_rate: int = SR) -> bytes | None:
         return None
 
 
-def encode_for_upload(prepared: PreparedAudio, sample_rate: int = SR) -> EncodedAudio:
-    """Encodes trimmed PCM into the fastest compact upload format (WAV <= 8 s, MP3 > 8 s)."""
+def encode_for_upload(
+    prepared: PreparedAudio,
+    sample_rate: int = SR,
+    compressed_threshold_s: float = COMPRESSED_THRESHOLD_S,
+) -> EncodedAudio:
+    """Encodes trimmed PCM into the fastest compact upload format (WAV <= threshold, MP3 > threshold)."""
     duration_ms = int(prepared.samples.size * 1000 // sample_rate)
-    if prepared.samples.size > sample_rate * COMPRESSED_THRESHOLD_S:
+    if prepared.samples.size > sample_rate * compressed_threshold_s:
         compressed = _encode_mp3(prepared.samples, sample_rate)
         if compressed:
             return EncodedAudio(
