@@ -16,7 +16,6 @@ import gc
 import logging
 import math
 import queue
-import copy
 import threading
 import time
 from collections import deque
@@ -123,6 +122,7 @@ class Session:
         self.base = 0  # the sample frames[0] starts at: audio before it is no longer needed
         self.samples = 0
         self.done_until = 0  # samples before this are in `pieces`
+        self.first_voice = -1  # start of the first loud frame, in samples
         self.last_voice = -1  # end of the last loud frame, in samples
         self.quiet = 0  # samples of quiet at the end
         self.cut_at: int | None = None  # a pause where the next piece will end
@@ -166,6 +166,11 @@ class Session:
         heard either side of the cut ("spr|int", "memory|?"), and each piece's decode would
         then add its own (a doubled "sprintint", a "?" turned into a ".")."""
         start = max(0, self.done_until - int(CONTEXT_S * SR))
+        # On piece 0, skip long leading dead silence (> 0.3 s) while keeping 0.2 s lead-in;
+        # `start` shifts word timestamps identically so piece boundaries stay exact.
+        if (self.done_until == 0 and self.first_voice > int(0.3 * SR)
+                and (keep_to == float("inf") or self.first_voice < keep_to)):
+            start = max(0, self.first_voice - int(0.2 * SR))
         # A piece hears LOOKAHEAD_S past its end, no more (its cut may have waited, see add).
         end = None if keep_to == float("inf") else int(keep_to + LOOKAHEAD_S * SR) - self.base
         audio = self._audio()[start - self.base:end]
@@ -188,6 +193,8 @@ class Session:
         # last word isn't taken for the pause after it (and left out of the background result).
         speech = self.voice_db if self.quiet else max(self.voice_db - HOLD_DB, self.noise_db + HOLD_ABOVE_NOISE_DB)
         if loudness > speech:
+            if self.first_voice < 0:
+                self.first_voice = self.samples - len(frame)
             self.last_voice = self.samples
             self.quiet = 0
         else:
@@ -226,7 +233,9 @@ class Session:
         rather than after the tail. text() uses it only if nothing was said in the tail."""
         spoke = self.last_voice > self.done_until
         if (spoke and self.quiet >= RELEASE_QUIET_S * SR
-                and (self.guess is None or (self.guess[1].done() and self.guess[0] < self.last_voice))):
+                and (self.guess is None or self.guess[0] < self.last_voice)):
+            if self.guess is not None:
+                self.guess[1].cancel()  # outdated; skipped if not started, else fresh decode queues right behind it
             self.guess = (self.samples, self._transcribe(float("inf")))
 
     def text(self) -> str:
@@ -282,6 +291,23 @@ def _agree(before: str, piece: str) -> str:
     return piece
 
 
+def _snapshot_cfg(cfg: dict | None) -> dict | None:
+    """Fast shallow snapshot of a settings dict: copies mutable list/dict containers once without
+    copy.deepcopy's per-string traversal over vocabulary/dictionary/snippets."""
+    if cfg is None:
+        return None
+    out = dict(cfg)
+    for k, v in cfg.items():
+        if isinstance(v, list):
+            out[k] = [list(x) if isinstance(x, list) else x for x in v]
+        elif isinstance(v, dict):
+            out[k] = {
+                dk: (list(dv) if isinstance(dv, list) else dict(dv) if isinstance(dv, dict) else dv)
+                for dk, dv in v.items()
+            }
+    return out
+
+
 class Dictation:
     """One reusable dictation runner. Callbacks run on a background thread.
 
@@ -318,6 +344,7 @@ class Dictation:
         self.rec = rec
         self.reduce_cpu = reduce_cpu
         self._rec_kind: str | None = "parakeet" if rec is not None else None
+        self._rec_hotwords: bool = rec is not None
         self.tidy = tidy
         self.vocab = vocab  # terms to listen for (vocabulary.py); replaced when settings change
         self.get_config = get_config
@@ -334,8 +361,8 @@ class Dictation:
         self._active = Recording()
         # One local transcription at a time: they share the model and the CPU.
         self.executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="murmur-decode")
-        # Network pool for progressive Groq STT chunks and TLS warm-up.
-        self._net_pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="murmur-net")
+        # Network pool for progressive Groq STT chunks, speculative LLM cleanup, and TLS warm-up.
+        self._net_pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="murmur-net")
         self._live = threading.Lock()  # held while a dictation records
         self._in_flight = 0  # dictations started and not yet delivered
         self._count_lock = threading.Lock()
@@ -358,7 +385,7 @@ class Dictation:
         return self._live.locked()
 
     def _cfg(self) -> dict | None:
-        return copy.deepcopy(self.get_config()) if self.get_config is not None else None
+        return _snapshot_cfg(self.get_config()) if self.get_config is not None else None
 
     def _use_cloud(self, cfg: dict | None) -> bool:
         return providers.route(cfg) != "offline"
@@ -384,18 +411,25 @@ class Dictation:
     def loaded_kind(self) -> str | None:
         return self._rec_kind
 
-    def _model(self, kind: str = "parakeet"):
+    def _model(self, kind: str = "parakeet", *, need_hotwords: bool | None = None):
         """The requested local model, loaded (or switched) on the decode thread."""
-        if self.rec is not None and self._rec_kind == kind:
+        want_hw = bool(self.vocab) if need_hotwords is None else need_hotwords
+        if (self.rec is not None and self._rec_kind == kind
+                and (kind != "parakeet" or not want_hw or self._rec_hotwords)):
             return self.rec
         t0 = time.perf_counter()
         if self.rec is not None:
             self.rec = None
             self._rec_kind = None
+            self._rec_hotwords = False
             engine.unload()
             gc.collect()
-        self.rec = engine.load_warmed(kind, self.reduce_cpu)
+        if kind == "parakeet" and want_hw:
+            self.rec = engine.load_warmed(kind, self.reduce_cpu, True)
+        else:
+            self.rec = engine.load_warmed(kind, self.reduce_cpu)
         self._rec_kind = kind
+        self._rec_hotwords = kind == "parakeet" and want_hw
         log.info("Speech model (%s) loaded in %.1f s", kind, time.perf_counter() - t0)
         return self.rec
 
@@ -407,6 +441,7 @@ class Dictation:
                 return
             self.rec = None
             self._rec_kind = None
+            self._rec_hotwords = False
             engine.unload()
             gc.collect()
             log.info("Speech model unloaded to save memory")
@@ -418,7 +453,8 @@ class Dictation:
         if self._use_cloud(cfg):
             return
         want = self._offline_kind(cfg)
-        if self._rec_kind != want:
+        need_hw = want == "parakeet" and bool(self.vocab)
+        if self._rec_kind != want or (need_hw and not self._rec_hotwords):
             self.executor.submit(self._model, want)
 
     @property
@@ -430,7 +466,7 @@ class Dictation:
         self._active.hands_free = value
 
     def listen(self, hands_free=False, tag=None, *, config=None) -> bool:
-        cfg = self._cfg() if config is None else copy.deepcopy(config)
+        cfg = self._cfg() if config is None else _snapshot_cfg(config)
         if not self._live.acquire(blocking=False):
             return False
         # Pin the route at press time, even if a provider's cooldown expires
@@ -445,7 +481,7 @@ class Dictation:
             tag.exact = cfg.get("cleanup_style") == "exact"
             tag.learn = cfg.get("learn_fixes", True) and not tag.private and not tag.exact
             tag.save_history = cfg.get("keep_history") != "off" and not tag.private
-        if rec.provider == "gemini":
+        if rec.provider in ("gemini", "live"):
             self._net_pool.submit(gemini.default_client.preconnect, rec.cancel)
         elif rec.provider == "groq":
             self._net_pool.submit(self.client.warm_up, cfg["api_key"])
@@ -509,8 +545,13 @@ class Dictation:
         refreshed = mics.refresh_if_changed()
         while True:
             try:
-                stream = sd.InputStream(samplerate=SR, channels=1, dtype="float32", blocksize=BLOCK,
-                                        device=mics.find(self.mic), callback=self._callback)
+                device = mics.find(self.mic)
+                try:
+                    stream = sd.InputStream(samplerate=SR, channels=1, dtype="float32", blocksize=BLOCK,
+                                            device=device, callback=self._callback, latency="low")
+                except TypeError:
+                    stream = sd.InputStream(samplerate=SR, channels=1, dtype="float32", blocksize=BLOCK,
+                                            device=device, callback=self._callback)
                 stream.start()
             except Exception:
                 if refreshed or not mics.refresh():
@@ -597,14 +638,16 @@ class Dictation:
 
     def _sink(self, cfg, rec, tag):
         if rec.provider != "offline":
+            app = self._friendly_app(self._tag_app(tag))
             sink = providers.CloudSession(cfg, self.client, self._net_pool, rec.cancel,
-                                          self._local_fallback_transcribe, provider=rec.provider)
+                                          self._local_fallback_transcribe, provider=rec.provider, app=app)
             if isinstance(tag, DictationTag) and not tag.exact:
                 sink.context = tag.context_future
                 sink.on_edit = self.on_voice_edit
             return sink
         kind = self._offline_kind(cfg)
-        if self._rec_kind != kind:
+        need_hw = kind == "parakeet" and bool(self.vocab)
+        if self._rec_kind != kind or (need_hw and not self._rec_hotwords):
             self.executor.submit(self._model, kind)
         if kind == "nemotron":
             return OnlineSession(self.executor, lambda: engine.NemotronStream(
@@ -620,9 +663,12 @@ class Dictation:
         if not engine.is_model_installed() or language in ("hi", "hinglish"):
             raise FileNotFoundError("No compatible offline speech model installed")
         vocab = vocabulary.Vocabulary(vocabulary.terms(cfg))
+        need_hw = bool(vocab)
         if len(audio) <= MAX_OPEN_S * SR:
-            return self.executor.submit(lambda: engine.transcribe(self._model(), audio, vocab)).result(), "Parakeet v2"
-        session = Session(lambda a: engine.tokens(self._model(), a, vocab), self.executor)
+            return self.executor.submit(
+                lambda: engine.transcribe(self._model("parakeet", need_hotwords=need_hw), audio, vocab)
+            ).result(), "Parakeet v2"
+        session = Session(lambda a: engine.tokens(self._model("parakeet", need_hotwords=need_hw), a, vocab), self.executor)
         for start in range(0, len(audio), BLOCK):
             session.add(audio[start:start + BLOCK])
         return session.text(), "Parakeet v2"

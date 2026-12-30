@@ -7,17 +7,23 @@
 
 Only one local model is kept in memory at a time (~0.8-1.0 GB RAM) to stay light on memory.
 """
+from __future__ import annotations
+
 import logging
+import os
 import re
 import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import numpy as np
-import sherpa_onnx
 
 from . import vocabulary
+
+if TYPE_CHECKING:
+    import sherpa_onnx
 
 log = logging.getLogger(__name__)
 
@@ -32,20 +38,77 @@ MODEL_DIR = MODELS_ROOT / MODEL_NAME
 NEMOTRON_DIR = MODELS_ROOT / NEMOTRON_MODEL_NAME
 MODEL_LABEL = "NVIDIA Parakeet TDT 0.6B v2 (int8)"
 NEMOTRON_LABEL = "NVIDIA Nemotron 3.5 ASR 0.6B (int8)"
+_ORT_CPU_CFG = Path.home() / ".murmur" / "ort_cpu.cfg"
 
 # Nemotron 3.5 streaming quirk: short lead-in silence prevents dropping the first word on clips
 # that begin immediately with speech, and tail silence flushes the 1120 ms lookahead window.
 _NEMOTRON_LEAD_SILENCE_S = 0.5
 _NEMOTRON_TAIL_SILENCE_S = 1.2
+_NEMOTRON_MIN_TAIL_SILENCE_S = 0.15
 _MULTI_SPACE = re.compile(r"[ \t]{2,}")
 
 _lock = threading.Lock()
 _recognizer: sherpa_onnx.OfflineRecognizer | None = None
 _nemotron: sherpa_onnx.OnlineRecognizer | None = None
 _loaded_kind: str | None = None  # "parakeet" or "nemotron"
+_loaded_hotwords: bool = False
 # The decode with hotwords runs alongside the plain one: 0.14 s per second of audio for both,
 # where one after the other took 0.19 (one alone: 0.10). Same results either way.
 _steer = ThreadPoolExecutor(max_workers=1, thread_name_prefix="murmur-steer")
+
+
+def _physical_cores() -> int:
+    """Best-effort physical CPU core count (falls back cleanly on VMs/non-Windows)."""
+    logical = os.cpu_count() or 4
+    if sys.platform == "win32":
+        try:
+            import ctypes
+            k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            length = ctypes.c_ulong(0)
+            # RelationProcessorCore = 0
+            k32.GetLogicalProcessorInformationEx(0, None, ctypes.byref(length))
+            if length.value:
+                buf = ctypes.create_string_buffer(length.value)
+                if k32.GetLogicalProcessorInformationEx(0, buf, ctypes.byref(length)):
+                    offset = cores = 0
+                    raw = buf.raw
+                    while offset + 8 <= length.value:
+                        rel = int.from_bytes(raw[offset:offset + 4], "little")
+                        size = int.from_bytes(raw[offset + 4:offset + 8], "little")
+                        if size <= 0:
+                            break
+                        if rel == 0:
+                            cores += 1
+                        offset += size
+                    if cores > 0:
+                        return cores
+        except Exception:
+            pass
+    return max(1, logical // 2) if logical >= 4 else logical
+
+
+def default_threads(reduce_cpu: bool = False) -> int:
+    """Physical-core-aware intra-op thread budget, capped at 4 (2 when reduce_cpu is on)."""
+    logical = os.cpu_count() or 4
+    physical = _physical_cores()
+    if reduce_cpu:
+        return max(1, min(2, physical))
+    # Cap at 4 physical cores to avoid SMT contention & L3 thrashing on 6-16 core CPUs, while
+    # allowing up to min(4, logical) on small 2c/4t systems.
+    return max(1, min(4, max(physical, min(4, logical))))
+
+
+def _ort_cpu_provider() -> str:
+    """Writes ~/.murmur/ort_cpu.cfg with EnableMemPattern=0 (sherpa-onnx#4138) so ORT does not
+    permanently hold peak-length decode arenas. Callers fall back to 'cpu' on older builds."""
+    try:
+        _ORT_CPU_CFG.parent.mkdir(parents=True, exist_ok=True)
+        content = "EnableMemPattern=0\n"
+        if not _ORT_CPU_CFG.exists() or _ORT_CPU_CFG.read_text(encoding="utf-8") != content:
+            _ORT_CPU_CFG.write_text(content, encoding="utf-8", newline="\n")
+        return f"cpu:{_ORT_CPU_CFG}"
+    except OSError:
+        return "cpu"
 
 
 def _find(directory: Path, prefix: str) -> Path | None:
@@ -127,40 +190,79 @@ def _bpe_vocab(directory: Path) -> Path:
     return path
 
 
-def load(num_threads: int = 4, directory: Path = MODEL_DIR) -> sherpa_onnx.OfflineRecognizer:
-    """Loads the Parakeet TDT 0.6B v2 offline recognizer (unloading Nemotron if loaded)."""
-    global _recognizer, _nemotron, _loaded_kind
-    with _lock:
-        if _recognizer is not None:
-            return _recognizer
-        if not is_model_installed(directory):
-            fix = "Run the Murmur installer again to download it" if FROZEN else "Run scripts/fetch_model.py"
-            raise FileNotFoundError(f"Speech model not found in {directory}. {fix}.")
-        _nemotron = None
-        _recognizer = sherpa_onnx.OfflineRecognizer.from_transducer(
-            encoder=str(_find(directory, "encoder")),
-            decoder=str(_find(directory, "decoder")),
-            joiner=str(_find(directory, "joiner")),
-            tokens=str(directory / "tokens.txt"),
-            num_threads=num_threads,
-            sample_rate=SAMPLE_RATE,
-            feature_dim=128,
-            model_type="nemo_transducer",
-            decoding_method="modified_beam_search",
+def _build_parakeet(sherpa_onnx, directory: Path, num_threads: int, hotwords: bool, provider: str):
+    kwargs = dict(
+        encoder=str(_find(directory, "encoder")),
+        decoder=str(_find(directory, "decoder")),
+        joiner=str(_find(directory, "joiner")),
+        tokens=str(directory / "tokens.txt"),
+        num_threads=num_threads,
+        sample_rate=SAMPLE_RATE,
+        feature_dim=128,
+        model_type="nemo_transducer",
+        decoding_method="modified_beam_search" if hotwords else "greedy_search",
+        provider=provider,
+    )
+    if hotwords:
+        kwargs.update(
             max_active_paths=4,
             modeling_unit="bpe",
             bpe_vocab=str(_bpe_vocab(directory)),
             hotwords_score=vocabulary.SCORE,
-            provider="cpu",
         )
+    return sherpa_onnx.OfflineRecognizer.from_transducer(**kwargs)
+
+
+def _build_nemotron(sherpa_onnx, target: Path, num_threads: int, provider: str):
+    return sherpa_onnx.OnlineRecognizer.from_transducer(
+        encoder=str(_find(target, "encoder")),
+        decoder=str(_find(target, "decoder")),
+        joiner=str(_find(target, "joiner")),
+        tokens=str(target / "tokens.txt"),
+        num_threads=num_threads,
+        sample_rate=SAMPLE_RATE,
+        feature_dim=128,
+        decoding_method="greedy_search",
+        enable_endpoint_detection=False,
+        provider=provider,
+    )
+
+
+def load(num_threads: int | None = None, directory: Path = MODEL_DIR, *, hotwords: bool = False) -> sherpa_onnx.OfflineRecognizer:
+    """Loads the Parakeet TDT 0.6B v2 offline recognizer (unloading Nemotron if loaded).
+
+    Uses faster greedy_search when no custom vocabulary is configured, switching to
+    modified_beam_search when hotwords=True.
+    """
+    global _recognizer, _nemotron, _loaded_kind, _loaded_hotwords
+    threads = default_threads() if num_threads is None else num_threads
+    with _lock:
+        if _recognizer is not None and (not hotwords or _loaded_hotwords):
+            return _recognizer
+        if not is_model_installed(directory):
+            fix = "Run the Murmur installer again to download it" if FROZEN else "Run scripts/fetch_model.py"
+            raise FileNotFoundError(f"Speech model not found in {directory}. {fix}.")
+        import sherpa_onnx
+        _recognizer = None
+        _nemotron = None
+        provider = _ort_cpu_provider()
+        try:
+            _recognizer = _build_parakeet(sherpa_onnx, directory, threads, hotwords, provider)
+        except Exception:
+            if provider == "cpu":
+                raise
+            log.info("sherpa-onnx rejected %s; falling back to provider='cpu'", provider)
+            _recognizer = _build_parakeet(sherpa_onnx, directory, threads, hotwords, "cpu")
         _loaded_kind = "parakeet"
+        _loaded_hotwords = hotwords
         return _recognizer
 
 
-def load_nemotron(num_threads: int = 4, directory: Path | None = None) -> sherpa_onnx.OnlineRecognizer:
+def load_nemotron(num_threads: int | None = None, directory: Path | None = None) -> sherpa_onnx.OnlineRecognizer:
     """Loads NVIDIA Nemotron 3.5 ASR Streaming 0.6B (1120 ms, int8), unloading Parakeet if loaded."""
-    global _recognizer, _nemotron, _loaded_kind
+    global _recognizer, _nemotron, _loaded_kind, _loaded_hotwords
     target = directory if directory is not None else NEMOTRON_DIR
+    threads = default_threads() if num_threads is None else num_threads
     with _lock:
         if _nemotron is not None:
             return _nemotron
@@ -168,43 +270,50 @@ def load_nemotron(num_threads: int = 4, directory: Path | None = None) -> sherpa
             raise FileNotFoundError(
                 f"Nemotron 3.5 model not found in {target}. Run scripts/fetch_model.py nemotron-3.5 or download in Settings."
             )
+        import sherpa_onnx
         _recognizer = None
-        _nemotron = sherpa_onnx.OnlineRecognizer.from_transducer(
-            encoder=str(_find(target, "encoder")),
-            decoder=str(_find(target, "decoder")),
-            joiner=str(_find(target, "joiner")),
-            tokens=str(target / "tokens.txt"),
-            num_threads=num_threads,
-            sample_rate=SAMPLE_RATE,
-            feature_dim=128,
-            decoding_method="greedy_search",
-            enable_endpoint_detection=False,
-            provider="cpu",
-        )
+        _loaded_hotwords = False
+        provider = _ort_cpu_provider()
+        try:
+            _nemotron = _build_nemotron(sherpa_onnx, target, threads, provider)
+        except Exception:
+            if provider == "cpu":
+                raise
+            log.info("sherpa-onnx rejected %s; falling back to provider='cpu'", provider)
+            _nemotron = _build_nemotron(sherpa_onnx, target, threads, "cpu")
         _loaded_kind = "nemotron"
         return _nemotron
 
 
-def load_warmed(kind: str, reduce_cpu: bool):
+def load_warmed(kind: str, reduce_cpu: bool, has_vocab: bool = False):
     """Use the same thread budget on startup, after idle, and for cloud fallback."""
-    threads = 2 if reduce_cpu else 4
-    silence = np.zeros(SAMPLE_RATE, dtype=np.float32)
+    threads = default_threads(reduce_cpu)
     if kind == "nemotron":
         rec = load_nemotron(num_threads=threads)
-        transcribe_nemotron(rec, silence, "en")
+        # Warm one 1120 ms streaming chunk without redundant lead/tail silence padding.
+        stream = NemotronStream(rec, language="en", lead_silence=False)
+        stream.accept(np.zeros(int(SAMPLE_RATE * 1.12), dtype=np.float32))
+        stream.finish(tail_s=0.0)
     else:
-        rec = load(num_threads=threads)
-        transcribe(rec, silence)
+        if has_vocab:
+            try:
+                rec = load(num_threads=threads, hotwords=True)
+            except TypeError:
+                rec = load(num_threads=threads)
+        else:
+            rec = load(num_threads=threads)
+        transcribe(rec, np.zeros(SAMPLE_RATE, dtype=np.float32))
     return rec
 
 
 def unload():
     """Drops whichever local speech model is loaded, freeing its memory (~670-800 MB)."""
-    global _recognizer, _nemotron, _loaded_kind
+    global _recognizer, _nemotron, _loaded_kind, _loaded_hotwords
     with _lock:
         _recognizer = None
         _nemotron = None
         _loaded_kind = None
+        _loaded_hotwords = False
 
 
 def _decode(rec: sherpa_onnx.OfflineRecognizer, audio: np.ndarray, hotwords: str = "") -> list[tuple[str, float]]:
@@ -276,8 +385,9 @@ class NemotronStream:
         while self._rec.is_ready(self._stream):
             self._rec.decode_stream(self._stream)
 
-    def finish(self) -> str:
-        self._stream.accept_waveform(SAMPLE_RATE, np.zeros(int(SAMPLE_RATE * _NEMOTRON_TAIL_SILENCE_S), dtype=np.float32))
+    def finish(self, tail_s: float = _NEMOTRON_TAIL_SILENCE_S) -> str:
+        if tail_s > 0:
+            self._stream.accept_waveform(SAMPLE_RATE, np.zeros(int(SAMPLE_RATE * tail_s), dtype=np.float32))
         self._stream.input_finished()
         while self._rec.is_ready(self._stream):
             self._rec.decode_stream(self._stream)

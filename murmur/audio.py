@@ -8,7 +8,11 @@ BLOCK = SR // 20  # 50 ms
 
 
 def db(chunk: np.ndarray) -> float:
-    rms = math.sqrt(float(np.mean(chunk * chunk))) if len(chunk) else 0.0
+    n = chunk.size
+    if not n:
+        return -120.0
+    flat = chunk if chunk.ndim == 1 else chunk.ravel()
+    rms = math.sqrt(max(0.0, float(np.dot(flat, flat))) / n)
     return 20 * math.log10(rms + 1e-6)
 
 

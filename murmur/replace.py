@@ -15,6 +15,7 @@ words of a phrase may be joined by spaces or hyphens ("e-mail" matches "e mail")
 phrases win over shorter ones that overlap them.
 """
 import re
+from functools import lru_cache
 
 _SEPARATOR = re.compile(r"[\s-]+")
 _SENTENCE_END = re.compile(r"(?:^|[.!?]\s+|\n\s*)$")
@@ -26,13 +27,36 @@ def _key(phrase: str) -> str:
 
 
 def _table(pairs) -> dict[str, str]:
-    return {_key(heard): out for heard, out in pairs if _key(heard)}
+    out = {}
+    for heard, replacement in pairs:
+        k = _key(heard)
+        if k:
+            out[k] = replacement
+    return out
+
+
+@lru_cache(maxsize=64)
+def _compile_pattern(phrases: tuple[str, ...]) -> re.Pattern:
+    alternatives = "|".join(r"[\s-]+".join(re.escape(w) for w in p.split()) for p in phrases)
+    return re.compile(rf"(?<!\w)(?:{alternatives})(?!\w)", re.IGNORECASE)
 
 
 def _pattern(table: dict[str, str]) -> re.Pattern:
-    phrases = sorted(table, key=len, reverse=True)
-    alternatives = "|".join(r"[\s-]+".join(re.escape(w) for w in p.split()) for p in phrases)
-    return re.compile(rf"(?<!\w)(?:{alternatives})(?!\w)", re.IGNORECASE)
+    return _compile_pattern(tuple(sorted(table, key=len, reverse=True)))
+
+
+def _starts_sentence(text: str, pos: int) -> bool:
+    if pos == 0:
+        return True
+    i = pos
+    while i > 0 and text[i - 1].isspace() and text[i - 1] != "\n":
+        i -= 1
+    if i == 0:
+        return False
+    ch = text[i - 1]
+    if ch == "\n":
+        return True
+    return i < pos and ch in ".!?"
 
 
 def dictionary(text: str, pairs) -> str:
@@ -42,8 +66,7 @@ def dictionary(text: str, pairs) -> str:
 
     def swap(m: re.Match) -> str:
         out = table[_key(m.group(0))]
-        starts_sentence = _SENTENCE_END.search(text, 0, m.start()) is not None
-        if starts_sentence and m.group(0)[:1].isupper() and out == out.lower():
+        if m.group(0)[:1].isupper() and out == out.lower() and _starts_sentence(text, m.start()):
             out = out[:1].upper() + out[1:]
         return out
 

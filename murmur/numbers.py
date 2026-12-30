@@ -63,22 +63,24 @@ class Num:
         return self.words == 1 and not self.decimals and self.value < 10
 
 
+_SMALL: dict[str, int] = {
+    **{w: i for i, w in enumerate(UNITS)},
+    **{w: i + 10 for i, w in enumerate(TEENS)},
+    **{w: 20 + i * 10 for i, w in enumerate(TENS)},
+}
+_NUMBER_WORDS: frozenset[str] = frozenset(_SMALL) | {"hundred"} | frozenset(SCALES) | CONNECTORS
+
+
 def _small(w: str) -> int | None:
-    if w in UNITS:
-        return UNITS.index(w)
-    if w in TEENS:
-        return TEENS.index(w) + 10
-    if w in TENS:
-        return 20 + TENS.index(w) * 10
-    return None
+    return _SMALL.get(w)
 
 
 def _is_start(w: str) -> bool:
-    return _small(w) is not None
+    return w in _SMALL
 
 
 def _is_number_word(w: str) -> bool:
-    return _is_start(w) or w == "hundred" or w in SCALES or w in CONNECTORS
+    return w in _NUMBER_WORDS
 
 
 def format(text: str) -> str:

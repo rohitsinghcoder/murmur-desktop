@@ -161,3 +161,33 @@ def test_a_fix_is_found_after_the_caret_went_back_far_before_it(watch):
     w.check()
     w.check()
     assert [f.write for f in found] == ["Rohit"]
+
+
+def test_start_retries_without_blocking_sleep(watch, monkeypatch):
+    w, app, found = watch
+    scheduled = []
+
+    class FakeTimer:
+        daemon = False
+
+        def __init__(self, delay, fn):
+            self.delay, self.fn, self.cancelled = delay, fn, False
+
+        def start(self):
+            scheduled.append(self)
+
+        def cancel(self):
+            self.cancelled = True
+
+    monkeypatch.setattr(fixes.threading, "Timer", FakeTimer)
+    monkeypatch.setattr(fixes.time, "sleep", lambda s: (_ for _ in ()).throw(AssertionError("must not sleep")))
+    app.set("Not pasted yet.")
+    w.start("Thanks, Rohid.", WINDOW)
+    assert w._watch is None and len(scheduled) == 1
+    # Paste lands before the retry timer fires.
+    app.set("Thanks, Rohid.")
+    scheduled.pop().fn()
+    assert w._watch is not None
+    app.set("Thanks, Rohit.")
+    w.finish()
+    assert [f.write for f in found] == ["Rohit"]

@@ -159,6 +159,7 @@ class KBDLLHOOKSTRUCT(ctypes.Structure):
     ]
 
 
+_KBD_PTR = ctypes.POINTER(KBDLLHOOKSTRUCT)
 LRESULT = ctypes.c_ssize_t
 HOOKPROC = ctypes.WINFUNCTYPE(LRESULT, ctypes.c_int, wintypes.WPARAM, wintypes.LPARAM)
 user32.SetWindowsHookExW.argtypes = [ctypes.c_int, HOOKPROC, wintypes.HINSTANCE, wintypes.DWORD]
@@ -308,7 +309,7 @@ class HoldToTalk:
     def _hook(self, code, wparam, lparam):
         try:
             if code >= 0:
-                kb = ctypes.cast(lparam, ctypes.POINTER(KBDLLHOOKSTRUCT)).contents
+                kb = ctypes.cast(lparam, _KBD_PTR).contents
                 # Ignore our own Ctrl+V and anything else typed by software, and AltGr's fake Ctrl.
                 fake = kb.vkCode == VK_LCONTROL and kb.scanCode == ALTGR_FAKE_CTRL_SCAN
                 if not kb.flags & LLKHF_INJECTED and not fake:
@@ -331,7 +332,20 @@ class HoldToTalk:
         with self._lock:
             if self._recorder:
                 return self._record_key(vk, down)
-            if down and vk in self._all_vks and vk not in self._down:
+            if vk not in self._all_vks:
+                if down:
+                    self.typed_at = time.monotonic()
+                if self._state == IDLE or self.paused or not down:
+                    return False
+                if vk == VK_ESCAPE:
+                    self._cancel()
+                    return True
+                if self._state == HOLDING:
+                    # Another key while holding: a shortcut, not dictation.
+                    self._cancel()
+                return False
+
+            if down and vk not in self._down:
                 # Forget keys let go where the hook couldn't see (they'd complete the combo for
                 # ever after). Only here: a wrong answer can at worst keep a combo from starting.
                 self._down = {k for k in self._down if k in self._swallowed or _held(k)}
@@ -342,37 +356,24 @@ class HoldToTalk:
             else:
                 self._down.discard(vk)
             now = self._active()
-            if down and vk not in self._all_vks:
-                self.typed_at = time.monotonic()
             if self.paused:
                 return False
 
-            if vk in self._all_vks:
-                if not repeat and now and not was:
-                    if self._needs_dummy:
-                        inserter.tap(VK_DUMMY)
-                    self._pressed()
-                elif was and not now:
-                    self._released()
-                # Swallow the non-modifier key of a combo (Space in Ctrl+Shift+Space) so it
-                # doesn't type into the app, along with its release.
-                if vk in self._swallow:
-                    if down and now:
-                        self._swallowed.add(vk)
-                        return True
-                    if not down and vk in self._swallowed:
-                        self._swallowed.discard(vk)
-                        return True
-                return False
-
-            if not down or self._state == IDLE:
-                return False
-            if vk == VK_ESCAPE:
-                self._cancel()
-                return True
-            if self._state == HOLDING:
-                # Another key while holding: a shortcut, not dictation.
-                self._cancel()
+            if not repeat and now and not was:
+                if self._needs_dummy:
+                    inserter.tap(VK_DUMMY)
+                self._pressed()
+            elif was and not now:
+                self._released()
+            # Swallow the non-modifier key of a combo (Space in Ctrl+Shift+Space) so it
+            # doesn't type into the app, along with its release.
+            if vk in self._swallow:
+                if down and now:
+                    self._swallowed.add(vk)
+                    return True
+                if not down and vk in self._swallowed:
+                    self._swallowed.discard(vk)
+                    return True
             return False
 
     def _record_key(self, vk: int, down: bool) -> bool:

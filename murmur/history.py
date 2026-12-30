@@ -25,7 +25,14 @@ KEEP = {"forever": None, "year": 365, "month": 30, "off": 0}
 keep = "forever"  # set by the app from its settings
 
 
+_migrated_for: tuple[str, str] | None = None
+
+
 def _migrate():
+    global _migrated_for
+    pair = (str(FILE), str(_OLD_FILE))
+    if _migrated_for == pair:
+        return
     if _OLD_FILE.exists() and not FILE.exists():
         DIR.mkdir(parents=True, exist_ok=True)
         _OLD_FILE.replace(FILE)
@@ -33,6 +40,7 @@ def _migrate():
             _OLD_FILE.parent.rmdir()
         except OSError:
             pass
+    _migrated_for = pair
 
 
 _last_time = 0
@@ -52,7 +60,7 @@ def _locked(fn):
 
 def _file_key() -> tuple:
     stat = FILE.stat()
-    return str(FILE), stat.st_mtime_ns, stat.st_size
+    return str(FILE), stat.st_ino, stat.st_mtime_ns, stat.st_size
 
 
 @_locked
@@ -70,7 +78,7 @@ def add(text: str, audio_ms: int, app: str | None, source: str | None = None):
         entry["source"] = source
     line = (json.dumps(entry, ensure_ascii=False) + "\n").encode("utf-8")
     with FILE.open("a+b") as f:
-        cached = _cache[0] and _cache[0] == _file_key()
+        cached = bool(_cache[0]) and _cache[0] == _file_key()
         # A line cut short (power lost mid-write) is skipped by load(); this one mustn't join it.
         if f.seek(0, os.SEEK_END):
             f.seek(-1, os.SEEK_END)
@@ -81,9 +89,13 @@ def add(text: str, audio_ms: int, app: str | None, source: str | None = None):
         # Only extend the snapshot we actually appended to. An external edit
         # or a retention rewrite invalidates it on the next load.
         key = _file_key()
-        if key[2] == _cache[0][2] + len(line):
+        if key[1] == _cache[0][1] and key[3] == _cache[0][3] + len(line):
             _cache[1].insert(0, entry)
             _cache = (key, _cache[1])
+        else:
+            _cache = ((), [])
+    else:
+        _cache = ((), [])
     prune()
 
 
@@ -92,7 +104,11 @@ def _write(entries: list[dict]):
     global _cache
     DIR.mkdir(parents=True, exist_ok=True)
     tmp = FILE.with_suffix(".tmp")
-    tmp.write_text("".join(json.dumps(e, ensure_ascii=False) + "\n" for e in entries[::-1]), encoding="utf-8")
+    tmp.write_text(
+        "".join(json.dumps(e, ensure_ascii=False) + "\n" for e in entries[::-1]),
+        encoding="utf-8",
+        newline="\n",
+    )
     tmp.replace(FILE)
     _cache = (_file_key(), entries)
 

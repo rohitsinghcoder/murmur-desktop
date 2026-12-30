@@ -6,6 +6,7 @@ Note: ISpellChecker.Check also consults the user's own added words (%AppData%\\M
 """
 from ctypes import HRESULT, POINTER, c_void_p, c_ulong, c_int
 from ctypes.wintypes import BOOL, LPCWSTR, LPWSTR
+from functools import lru_cache
 
 import comtypes
 import comtypes.client
@@ -64,8 +65,9 @@ class Speller:
                 break
         if self.checker is None:
             raise OSError("no English spell checker installed")
+        self.is_word = lru_cache(maxsize=4096)(self._check_word)
 
-    def is_word(self, word: str) -> bool:
+    def _check_word(self, word: str) -> bool:
         errors = self.checker.Check(word)
         # Next returns S_FALSE (comtypes gives a NULL pointer) when there are no more errors.
         try:

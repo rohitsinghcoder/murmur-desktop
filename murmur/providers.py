@@ -1,12 +1,56 @@
 """Provider selection, progressive transcription and per-segment recovery."""
 import queue
+import re
 from dataclasses import dataclass
 from concurrent.futures import Future
 
 import numpy as np
 
-from . import audio_encode, gemini, groq_client, pipeline
+from . import audio_encode, casing, cleanup, commands, gemini, groq_client, numbers, pipeline, repeats
 from .audio import SR, db
+
+_FAST_PATH_MAX_WORDS = 5
+_FILLER_OR_CORRECTION = re.compile(
+    r"\b(?:um+|uh+|er+|ah+|hmm+|mm+|like|you know|basically|literally|"
+    r"scratch that|never ?mind|actually|no wait|wait no|i mean|sorry|correction|make that|instead|rather|change that|"
+    r"new line|newline|new paragraph|bullet|comma|period|question mark|exclamation|"
+    r"zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|"
+    r"seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand|"
+    r"million|billion|lakh|lakhs|crore|crores|percent|per cent|dollar|dollars|rupee|rupees|euro|euros|am|pm)\b",
+    re.IGNORECASE,
+)
+_ADJACENT_REPEAT = re.compile(r"\b(\w+)\s+\1\b", re.IGNORECASE)
+_HAS_DIGIT = re.compile(r"\d")
+
+
+def _needs_llm_cleanup(raw: str, cfg: dict) -> bool:
+    """Conservative fast-path: skip Groq LLM cleanup only for short, cleanly capitalized and
+    punctuated English utterances in 'smart' mode with no fillers, self-corrections, commands,
+    numbers, or stutters."""
+    if cfg.get("cleanup_style", "smart") != "smart":
+        return True
+    if cfg.get("language", "en") != "en":
+        return True
+    text = raw.strip()
+    if not text or "\n" in text or not text.isascii():
+        return True
+    words = text.split()
+    if len(words) > _FAST_PATH_MAX_WORDS:
+        return True
+    if not text[0].isupper() or text[-1] not in ".!?":
+        return True
+    if _HAS_DIGIT.search(text) or _FILLER_OR_CORRECTION.search(text) or _ADJACENT_REPEAT.search(text):
+        return True
+    if (
+        cleanup.remove_fillers(text) != text
+        or repeats.remove(text) != text
+        or commands.apply(text) != text
+        or numbers.format(text) != text
+        or numbers.tidy_digits(text) != text
+        or casing.capital_i(text) != text
+    ):
+        return True
+    return False
 
 
 def route(cfg):
@@ -78,7 +122,7 @@ def recognize(samples, cfg, provider, cancel, client, selection=None, hint=None)
     return Result(response.text, "Cloud · " + label, "Cloud")
 
 
-def finalize(parts, cfg, client, cancel, app=None, before=None, selection=None):
+def finalize(parts, cfg, client, cancel, app=None, before=None, selection=None, precleaned=None):
     """Run personal rules once, after combining the results in capture order."""
     parts = [p for p in parts if p.text.strip()]
     if not parts:
@@ -94,24 +138,45 @@ def finalize(parts, cfg, client, cancel, app=None, before=None, selection=None):
     if style == "exact":
         return Result(raw, label, source)
     if source == "Cloud" and (selection or use_smart(cfg)):
-        memory = groq_client.build_llm_memory_context(terms_for(cfg), list(reversed(cfg.get("dictionary", ()))))
-        args = dict(api_key=cfg["api_key"], language=lang, app_name=app, memory_context=memory, cancel=cancel)
+        memory = None
+        args = None
         if selection:
+            memory = groq_client.build_llm_memory_context(terms_for(cfg), list(reversed(cfg.get("dictionary", ()))))
+            args = dict(api_key=cfg["api_key"], language=lang, app_name=app, memory_context=memory, cancel=cancel)
             raw = client.apply_voice_edit(selected_text=selection, instruction=raw, **args).text
         else:
             try:
                 # Bound the output required per request. Never replace a good transcript with a
                 # partial completion, even if one of several cleanup calls fails.
                 cleaned = []
+                used_llm = False
                 for part in parts:
                     if len(part.text.split()) > 300:
                         raise ValueError("Use local formatting for long paragraphs")
-                    result = client.clean_transcript(raw=part.text, style=style, before_cursor=before,
-                                                     auto_adapt_tone=cfg.get("auto_adapt_tone", True), **args)
-                    cleaned.append(result.text)
-                    before = result.text[-120:]
+                    pre = precleaned.get(id(part)) if precleaned else None
+                    if pre is not None:
+                        result = pre.result()
+                        cleaned.append(result.text)
+                        before = result.text[-120:]
+                        used_llm = True
+                    elif not _needs_llm_cleanup(part.text, cfg):
+                        cleaned.append(part.text)
+                        before = part.text[-120:]
+                    else:
+                        if args is None:
+                            memory = groq_client.build_llm_memory_context(
+                                terms_for(cfg), list(reversed(cfg.get("dictionary", ())))
+                            )
+                            args = dict(api_key=cfg["api_key"], language=lang, app_name=app,
+                                        memory_context=memory, cancel=cancel)
+                        result = client.clean_transcript(raw=part.text, style=style, before_cursor=before,
+                                                         auto_adapt_tone=cfg.get("auto_adapt_tone", True), **args)
+                        cleaned.append(result.text)
+                        before = result.text[-120:]
+                        used_llm = True
                 raw = " ".join(cleaned)
-                label += " + " + style.title()
+                if used_llm:
+                    label += " + " + style.title()
             except groq_client.CancelledError:
                 raise
             except Exception:
@@ -131,6 +196,8 @@ class Segment:
     _audio: np.ndarray | list[np.ndarray]
     future: Future
     result: Result | None = None
+    clean_future: Future | None = None
+    clean_app: str | None = None
 
     @property
     def audio(self) -> np.ndarray:
@@ -142,16 +209,54 @@ class Segment:
 
 class CloudSession:
     """Keep every range until delivery. A single failed request never discards good neighbours."""
-    def __init__(self, cfg, client, pool, cancel, local, *, provider=None):
+    def __init__(self, cfg, client, pool, cancel, local, *, provider=None, app=None):
         self.cfg, self.client, self.pool, self.cancel = cfg, client, pool, cancel
         self.local = local
         self.provider = provider or route(cfg)
+        self.app = app
+        self._memory: str | None = None
         self.frames = []
         self.samples = self.quiet = 0
         self.segments = []
         self.live = self.future = None
         self.selection = self.context = self.before = None
         self.on_edit = None
+
+    def _memory_context(self) -> str:
+        if self._memory is None:
+            self._memory = groq_client.build_llm_memory_context(
+                terms_for(self.cfg), list(reversed(self.cfg.get("dictionary", ())))
+            )
+        return self._memory
+
+    def _run_recognize_and_pipeline(self, seg: Segment, audio, hint, seg_before, prev_clean):
+        part = recognize(audio, self.cfg, self.provider, self.cancel, self.client, self.selection, hint)
+        if (not self.cancel.cancelled and part.source == "Cloud"
+                and part.text.strip() and len(part.text.split()) <= 300
+                and _needs_llm_cleanup(part.text, self.cfg)):
+            before_ctx = seg_before
+            if (prev_clean is not None and prev_clean.done()
+                    and not prev_clean.cancelled() and prev_clean.exception() is None):
+                prev_res = prev_clean.result()
+                if prev_res:
+                    before_ctx = prev_res.text[-120:]
+            try:
+                seg.clean_app = self.app
+                seg.clean_future = self.pool.submit(
+                    self.client.clean_transcript,
+                    raw=part.text,
+                    api_key=self.cfg["api_key"],
+                    style=self.cfg.get("cleanup_style", "smart"),
+                    language=self.cfg.get("language", "en"),
+                    app_name=self.app,
+                    before_cursor=before_ctx,
+                    memory_context=self._memory_context(),
+                    auto_adapt_tone=self.cfg.get("auto_adapt_tone", True),
+                    cancel=self.cancel,
+                )
+            except RuntimeError:
+                pass  # Executor is already shutting down.
+        return part
 
     def read_context(self, wait=False):
         if self.context is None or not (wait or self.context.done()):
@@ -185,21 +290,20 @@ class CloudSession:
                 self.live.put(np.concatenate(self.frames))
             else:
                 self.live.put(frame)
-        # Standard Gemini is billed and rate-limited per request. Most dictations fit in
-        # one call. Prefer gaps, with a hard ceiling for uninterrupted speech.
-        early, late, limit = (60, 90, 120) if self.provider == "gemini" else (18, 30, 45)
+        # Gemini (REST and Live) handles long turns directly: Live streams continuously without
+        # needing an 18 s socket teardown, and REST is billed/rate-limited per request.
+        early, late, limit = (60, 90, 120) if self.provider in ("gemini", "live") else (18, 30, 45)
         if not self.selection and (self.samples >= limit * SR or
                                    (self.samples >= early * SR and self.quiet >= 0.65 * SR) or
                                    (self.samples >= late * SR and self.quiet >= 0.25 * SR)):
             self.flush()
 
-    def flush(self):
+    def flush(self, *, final: bool = False):
         if not self.frames:
             return
         if self.live is not None:
             self.live.put(None)
-            future = self.future
-            audio = self.frames
+            seg = Segment(self.frames, self.future)
         else:
             audio = np.concatenate(self.frames)
             hint = None
@@ -207,9 +311,18 @@ class CloudSession:
                 previous = self.segments[-1].future
                 if previous.done() and not previous.cancelled() and previous.exception() is None:
                     hint = previous.result().text[-140:]
-            future = self.pool.submit(recognize, audio, self.cfg, self.provider, self.cancel, self.client,
-                                      self.selection, hint)
-        self.segments.append(Segment(audio, future))
+            if not final and self.provider == "groq" and not self.selection and use_smart(self.cfg):
+                prev_clean = self.segments[-1].clean_future if self.segments else None
+                seg_before = self.before if not self.segments else None
+                seg = Segment(audio, None)
+                seg.future = self.pool.submit(
+                    self._run_recognize_and_pipeline, seg, audio, hint, seg_before, prev_clean
+                )
+            else:
+                future = self.pool.submit(recognize, audio, self.cfg, self.provider, self.cancel, self.client,
+                                          self.selection, hint)
+                seg = Segment(audio, future)
+        self.segments.append(seg)
         self.frames = []
         self.samples = self.quiet = 0
         self.live = self.future = None
@@ -219,6 +332,8 @@ class CloudSession:
             self.live.put(None)
         for segment in self.segments:
             segment.future.cancel()
+            if segment.clean_future is not None:
+                segment.clean_future.cancel()
 
     def recover(self, audio, error):
         if self.cancel.cancelled:
@@ -252,7 +367,7 @@ class CloudSession:
 
     def finish(self, app=None, before=None):
         self.read_context(wait=True)
-        self.flush()
+        self.flush(final=True)
         errors = []
         for seg in self.segments:
             if self.cancel.cancelled:
@@ -271,5 +386,12 @@ class CloudSession:
                     errors.append(err)
         if errors:
             raise errors[0]
+        eff_app = app if app is not None else self.app
+        precleaned = {
+            id(seg.result): seg.clean_future
+            for seg in self.segments
+            if seg.clean_future is not None and seg.result is not None
+            and seg.result.source == "Cloud" and seg.clean_app == eff_app
+        }
         return finalize([s.result for s in self.segments], self.cfg, self.client, self.cancel,
-                        app, before or self.before, self.selection)
+                        eff_app, before or self.before, self.selection, precleaned=precleaned or None)

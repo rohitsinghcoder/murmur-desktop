@@ -10,6 +10,7 @@ import json
 import logging
 import os
 import sys
+import threading
 from ctypes import wintypes
 
 from .history import DIR
@@ -19,6 +20,8 @@ _PREFIX = "dpapi:"
 _ENTROPY = b"MurmurDesktop-Secrets-v1"
 _CRYPTPROTECT_UI_FORBIDDEN = 0x01
 log = logging.getLogger(__name__)
+_dpapi_lock = threading.Lock()
+_dpapi_dlls = None
 
 
 class _DATA_BLOB(ctypes.Structure):
@@ -34,21 +37,39 @@ def _dpapi_available() -> bool:
     return sys.platform == "win32"
 
 
+def _get_dpapi():
+    """Returns cached (crypt32, kernel32) WinDLL handles with argtypes configured once."""
+    global _dpapi_dlls
+    dlls = _dpapi_dlls
+    if dlls is None:
+        with _dpapi_lock:
+            dlls = _dpapi_dlls
+            if dlls is None:
+                crypt32 = ctypes.WinDLL("crypt32", use_last_error=True)
+                kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+                crypt32.CryptProtectData.argtypes = [
+                    ctypes.POINTER(_DATA_BLOB), wintypes.LPCWSTR, ctypes.POINTER(_DATA_BLOB),
+                    ctypes.c_void_p, ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(_DATA_BLOB),
+                ]
+                crypt32.CryptProtectData.restype = wintypes.BOOL
+                crypt32.CryptUnprotectData.argtypes = [
+                    ctypes.POINTER(_DATA_BLOB), ctypes.POINTER(wintypes.LPWSTR), ctypes.POINTER(_DATA_BLOB),
+                    ctypes.c_void_p, ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(_DATA_BLOB),
+                ]
+                crypt32.CryptUnprotectData.restype = wintypes.BOOL
+                kernel32.LocalFree.argtypes = [ctypes.c_void_p]
+                kernel32.LocalFree.restype = ctypes.c_void_p
+                dlls = _dpapi_dlls = (crypt32, kernel32)
+    return dlls
+
+
 def protect(plaintext: str) -> str:
     """Encrypts plaintext for the current Windows user. Returns an encoded string."""
     if not plaintext:
         return ""
     if not _dpapi_available():
         return "plain:" + base64.b64encode(plaintext.encode("utf-8")).decode("ascii")
-    crypt32 = ctypes.WinDLL("crypt32", use_last_error=True)
-    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    crypt32.CryptProtectData.argtypes = [
-        ctypes.POINTER(_DATA_BLOB), wintypes.LPCWSTR, ctypes.POINTER(_DATA_BLOB),
-        ctypes.c_void_p, ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(_DATA_BLOB),
-    ]
-    crypt32.CryptProtectData.restype = wintypes.BOOL
-    kernel32.LocalFree.argtypes = [ctypes.c_void_p]
-    kernel32.LocalFree.restype = ctypes.c_void_p
+    crypt32, kernel32 = _get_dpapi()
 
     raw = plaintext.encode("utf-8")
     in_blob, _in_buf = _make_blob(raw)
@@ -77,15 +98,7 @@ def unprotect(encoded: str) -> str | None:
         if not encoded.startswith(_PREFIX) or not _dpapi_available():
             return None
         cipher = base64.b64decode(encoded[len(_PREFIX):])
-        crypt32 = ctypes.WinDLL("crypt32", use_last_error=True)
-        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-        crypt32.CryptUnprotectData.argtypes = [
-            ctypes.POINTER(_DATA_BLOB), ctypes.POINTER(wintypes.LPWSTR), ctypes.POINTER(_DATA_BLOB),
-            ctypes.c_void_p, ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(_DATA_BLOB),
-        ]
-        crypt32.CryptUnprotectData.restype = wintypes.BOOL
-        kernel32.LocalFree.argtypes = [ctypes.c_void_p]
-        kernel32.LocalFree.restype = ctypes.c_void_p
+        crypt32, kernel32 = _get_dpapi()
 
         in_blob, _in_buf = _make_blob(cipher)
         ent_blob, _ent_buf = _make_blob(_ENTROPY)

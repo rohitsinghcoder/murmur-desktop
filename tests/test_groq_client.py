@@ -239,3 +239,22 @@ def test_friendly_error_messages():
     assert "Invalid Groq API key" in friendly_error(RuntimeError("HTTP 401 Invalid API Key"))
     assert "rate limit" in friendly_error(RuntimeError("HTTP 429 rate limit exceeded")).lower()
     assert "No internet" in friendly_error(OSError("getaddrinfo failed"))
+
+
+def test_cleanup_prompt_puts_static_memory_before_volatile_context():
+    prompt = build_cleanup_system_prompt(
+        style="smart",
+        language="en",
+        app_name="VS Code",
+        before_cursor="git commit -m ",
+        memory_context="User vocabulary: Murmur, Parakeet",
+    )
+    assert prompt.index("User vocabulary: Murmur, Parakeet") < prompt.index("Active app: VS Code")
+    assert prompt.index("Active app: VS Code") < prompt.index("git commit -m")
+
+
+def test_ssl_context_is_created_lazily():
+    client = GroqClient()
+    assert client._ssl_ctx is None
+    ctx = client._context()
+    assert ctx is groq_client.shared_ssl_context()
